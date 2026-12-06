@@ -1,4 +1,5 @@
-//! `strata-core` v0.4: Pure-Rust linear-light CoW tile compositor, WebP/SVG/PSD-RLE/GBR I/O, texture brushes, selection/matting & perspective/liquify kernel.
+//! `strata-core` v0.4.1: Pure-Rust GIMP-parity compositor, brush/smudge/heal/dodge-burn/convolve engine,
+//! WebP/SVG/PSD-RLE/GBR I/O, selection/matting & perspective/liquify kernel.
 
 pub mod color;
 pub mod export;
@@ -66,6 +67,7 @@ mod tests {
             0.75,
             0.4,
             Some(Srgb8([56, 189, 248, 255]).to_premul_linear()),
+            false,
             (0.1, 0.2),
             SymmetryMode::None,
             &mut tel,
@@ -145,7 +147,6 @@ mod tests {
 
     #[test]
     fn webp_svg_gbr_and_texture_brush_work() {
-        // 1. WebP lossless RGBA encode & decode roundtrip
         let surf = shapes::render_ellipse(24.0, 18.0, Srgb8([56, 189, 248, 220]).to_premul_linear());
         let webp_bytes = encode_webp_bytes(&surf).expect("WebP encode failed");
         assert_eq!(&webp_bytes[0..4], b"RIFF");
@@ -154,7 +155,6 @@ mod tests {
         assert_eq!((decoded_webp.width, decoded_webp.height), (surf.width, surf.height));
         assert!(decoded_webp.get(25, 19).0[3] > 0.8);
 
-        // 2. W3C SVG vector rasterization at custom target width
         let svg_xml = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
             <polygon points="12,2 15,9 22,9 16.5,14 18.5,21 12,17 5.5,21 7.5,14 2,9 9,9" fill="#fbbf24"/>
         </svg>"##;
@@ -163,7 +163,6 @@ mod tests {
         assert!(svg_surf.get(48, 48).0[3] > 0.95);
         assert!(svg_surf.get(2, 2).0[3] < 0.01);
 
-        // 3. GIMP .gbr v2 brush encode/decode + tangent-following texture brush stroke
         let gbr_bytes = shapes::encode_gbr_v2_bytes(&svg_surf, "StarTip", 20);
         let tip_surf = shapes::decode_gbr_bytes(&gbr_bytes, Path::new("star.gbr")).expect("GBR decode failed");
         let mut canvas = TileSurface::new(200, 100);
@@ -196,7 +195,7 @@ mod tests {
     fn packbits_rle_psd_compression_shrinks_solid_canvas() {
         let row = vec![42_u8; 1200];
         let packed = packbits_encode_row(&row);
-        assert!(packed.len() <= 24, "1200 solid bytes should RLE-compress into <=24 bytes");
+        assert!(packed.len() <= 24);
         let unpacked = packbits_decode_row(&packed, 1200).expect("PackBits decode failed");
         assert_eq!(unpacked, row);
 
@@ -218,7 +217,90 @@ mod tests {
         });
         let psd = encode_psd_bytes(&scene);
         assert_eq!(&psd[0..4], b"8BPS");
-        // Uncompressed 400x300x4 merged + layer would be >576 KB; PackBits RLE shrinks it well below 45 KB!
         assert!(psd.len() < 45_000, "RLE PSD size was {} bytes, expected < 45KB", psd.len());
+    }
+
+    #[test]
+    fn gimp_source_math_parity_verified() {
+        // 1. Pegtop SoftLight in RGB_PERCEPTUAL + CLIP_TO_BACKDROP vs UNION
+        let dst = PremulRgba::from_perceptual_srgba(0.4, 0.4, 0.4, 1.0);
+        let src = PremulRgba::from_perceptual_srgba(0.75, 0.75, 0.75, 1.0);
+        let out_sl = BlendMode::SoftLight.composite_layer(src, dst).to_perceptual_srgba();
+        let expected_pegtop = (1.0_f32 - 0.4) * (0.4 * 0.75) + 0.4 * (1.0 - (1.0 - 0.4) * (1.0 - 0.75));
+        assert!((out_sl[0] - expected_pegtop).abs() < 1e-4, "SoftLight mismatch: {} vs {}", out_sl[0], expected_pegtop);
+
+        // CLIP_TO_BACKDROP on transparent backdrop yields alpha = 0, whereas paint UNION yields alpha = src.a
+        let empty_dst = PremulRgba::TRANSPARENT;
+        assert!(BlendMode::Screen.composite_layer(src, empty_dst).0[3] < 1e-6);
+        assert!((BlendMode::Screen.composite_paint(src, empty_dst).0[3] - 1.0).abs() < 1e-6);
+
+        // 2. CIE 1976 L*a*b* D50 roundtrip & LCH Lightness
+        let orig_rgb = [0.65_f32, 0.22, 0.14];
+        let lab = color::linear_rgb_to_cielab(orig_rgb);
+        let rt_rgb = color::cielab_to_linear_rgb(lab);
+        assert!((orig_rgb[0] - rt_rgb[0]).abs() < 1e-4 && (orig_rgb[1] - rt_rgb[1]).abs() < 1e-4);
+
+        // 3. GIMP generated brush LUT (`gimpbrushgenerated.c`): soft (`hardness=0`) vs AA hard (`hardness=1`)
+        let soft_mid = paint::brush_mask(5.0, 0.0, 10.0, 0.0, 1.0, 1.0, 0.0);
+        let hard_mid = paint::brush_mask(5.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0);
+        let hard_edge = paint::brush_mask(10.0, 0.0, 10.0, 1.0, 1.0, 1.0, 0.0);
+        let expected_gimp_soft = 2.0 * (1.0 - 0.5_f32.powf(0.4)).powi(2);
+        assert!((soft_mid - expected_gimp_soft).abs() < 0.015, "soft_mid={} vs gimp={}", soft_mid, expected_gimp_soft);
+        assert!((hard_mid - 1.0).abs() < 1e-5);
+        assert!((hard_edge - 0.5).abs() < 0.15, "Hard brush boundary at d==r should be ~0.5 AA");
+
+        // 4. Smudge `no_erasing = true` preserves opaque alpha when dragging from transparent space
+        let mut sm_surf = TileSurface::new(64, 32);
+        for y in 0..32 {
+            for x in 24..64 {
+                sm_surf.set(x, y, Srgb8([220, 80, 60, 255]).to_premul_linear());
+            }
+        }
+        let mut tel = PaintTelemetry::default();
+        paint::paint_smudge(
+            &mut sm_surf,
+            None,
+            &[vec![(8.0, 16.0), (40.0, 16.0)]],
+            BrushSpec { radius: 8.0, hardness: 0.8, ..Default::default() },
+            0.85,
+            0.0,
+            None,
+            true, // no_erasing = true!
+            (0.0, 0.0),
+            SymmetryMode::None,
+            &mut tel,
+        );
+        assert!(sm_surf.get(28, 16).0[3] > 0.99, "no_erasing must never reduce destination alpha");
+
+        // 5. GIMP Dodge/Burn exact Shadows/Midtones/Highlights formulas (`gimp_gegl_dodgeburn`)
+        let mut db_surf = TileSurface::new_filled(32, 32, PremulRgba::from_perceptual_srgba(0.5, 0.5, 0.5, 1.0));
+        paint::paint_dodge_burn(
+            &mut db_surf,
+            &[vec![(12.0, 16.0), (20.0, 16.0)]],
+            10.0,
+            "midtones",
+            0.5,
+            true,
+            &mut tel,
+        );
+        let dodged_mid = db_surf.get(16, 16).to_perceptual_srgba()[0];
+        let expected_mid = 0.5_f32.powf(1.0 / 1.5);
+        assert!((dodged_mid - expected_mid).abs() < 1e-3);
+
+        // 6. GIMP Color Balance preserves exact sRGB HSL Lightness & Curves interpolates exact control knots
+        let gray_in = TileSurface::new_filled(8, 8, PremulRgba::from_perceptual_srgba(0.42, 0.42, 0.42, 1.0));
+        let cb_out = filters::apply_color_balance(&gray_in, [0.4, -0.2, 0.0], [0.3, 0.0, -0.3], [0.0, 0.2, 0.4], true);
+        let p_cb = cb_out.get(2, 2).to_perceptual_srgba();
+        let l_after = 0.5 * (p_cb[0].max(p_cb[1]).max(p_cb[2]) + p_cb[0].min(p_cb[1]).min(p_cb[2]));
+        assert!((l_after - 0.42).abs() < 1e-3, "preserve_lum must keep HSL lightness == 0.42, got {l_after}");
+
+        let curved = filters::apply_curves(&gray_in, &[(0.0, 0.0), (107.1, 180.0), (255.0, 255.0)]);
+        let p_cv = curved.get(2, 2).to_perceptual_srgba()[0];
+        assert!((p_cv - (180.0 / 255.0)).abs() < 0.01);
+
+        // 7. GIMP Shrink (`edge_lock = false`) does NOT erode full-canvas opaque borders inward
+        let full_opaque = TileSurface::new_filled(16, 16, Srgb8::WHITE.to_premul_linear());
+        let shrunk_full = select::morph_alpha(&full_opaque, -3.0);
+        assert!(shrunk_full.get(0, 0).0[3] > 0.99);
     }
 }

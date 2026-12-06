@@ -1,23 +1,49 @@
-//! Selection, Matting & Morphological Mask Engine (`magic_wand`, `select_color`, `chroma_key`, `grow`, `shrink`, `border`).
+//! GIMP-parity Selection (`gimppickable-contiguous-region.cc`), Chroma-Key Matting & Morphological Mask Engine.
 
 use crate::color::{PremulRgba, Srgb8};
 use crate::filters::gaussian_blur;
 use crate::tile::TileSurface;
 use std::collections::VecDeque;
 
+/// Exact `pixel_difference` from GIMP `app/core/gimppickable-contiguous-region.cc` lines 777–925:
+/// - Operates on `R'G'B'A float` (`GIMP_SELECT_CRITERION_COMPOSITE`)
+/// - Never selects transparent pixels (`col2[3] == 0`) when the reference pixel is opaque (`select_transparent = false`),
+///   or compares alpha difference when the reference pixel itself is transparent
+/// - Uses Chebyshev `L_inf` max component difference `max(|r1'-r2'|, |g1'-g2'|, |b1'-b2'|)`
+/// - Applies GIMP's exact anti-aliasing ramp `aa = 1.5 - (max / threshold)`:
+///   `aa <= 0 => 0.0`, `aa < 0.5 => aa * 2.0`, `aa >= 0.5 => 1.0`.
 #[inline]
-fn perceptual_color_dist(a: PremulRgba, b: PremulRgba) -> f32 {
-    let ca = a.to_straight_linear();
-    let cb = b.to_straight_linear();
-    // Weighted perceptual RGB + alpha distance normalized to `[0, 1]`
-    let dr = ca[0].sqrt() - cb[0].sqrt();
-    let dg = ca[1].sqrt() - cb[1].sqrt();
-    let db = ca[2].sqrt() - cb[2].sqrt();
-    let da = ca[3] - cb[3];
-    ((0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db) * 0.85 + 0.15 * da * da).sqrt()
+fn gimp_pixel_difference(col1: [f32; 4], col2: [f32; 4], threshold: f32, antialias: bool) -> f32 {
+    let select_transparent = col1[3] <= 1e-6;
+    if !select_transparent && col2[3] <= 1e-6 {
+        return 0.0;
+    }
+    let max_diff = if select_transparent {
+        (col1[3] - col2[3]).abs()
+    } else {
+        (col1[0] - col2[0])
+            .abs()
+            .max((col1[1] - col2[1]).abs())
+            .max((col1[2] - col2[2]).abs())
+    };
+
+    if antialias && threshold > 0.0 {
+        let aa = 1.5 - (max_diff / threshold);
+        if aa <= 0.0 {
+            0.0
+        } else if aa < 0.5 {
+            aa * 2.0
+        } else {
+            1.0
+        }
+    } else if max_diff > threshold {
+        0.0
+    } else {
+        1.0
+    }
 }
 
-/// Contiguous flood-fill Magic Wand mask (`Alpha = 1.0` inside selected region).
+/// Contiguous flood-fill Magic Wand mask (`Alpha = 1.0` inside selected region), matching GIMP's Fuzzy Select.
 pub fn magic_wand_mask(
     src: &TileSurface,
     seed: (i32, i32),
@@ -28,8 +54,8 @@ pub fn magic_wand_mask(
     let h = src.height as i32;
     let sx = seed.0.clamp(0, w - 1);
     let sy = seed.1.clamp(0, h - 1);
-    let tol = tolerance.clamp(0.005, 1.0);
-    let ref_px = src.get(sx, sy);
+    let tol = tolerance.clamp(0.0, 1.0);
+    let ref_px = src.get(sx, sy).to_perceptual_srgba();
 
     let mut visited = vec![false; (w as usize) * (h as usize)];
     let mut mask = TileSurface::new(src.width, src.height);
@@ -40,15 +66,9 @@ pub fn magic_wand_mask(
     q.push_back((sx, sy));
 
     while let Some((cx, cy)) = q.pop_front() {
-        let d = perceptual_color_dist(src.get(cx, cy), ref_px);
-        if d <= tol {
-            // Smooth anti-aliased ramp near tolerance edge
-            let edge_w = if d > tol * 0.8 {
-                ((tol - d) / (tol * 0.2).max(1e-4)).clamp(0.15, 1.0)
-            } else {
-                1.0
-            };
-            mask.set(cx, cy, white.scale_alpha(edge_w));
+        let cov = gimp_pixel_difference(ref_px, src.get(cx, cy).to_perceptual_srgba(), tol, true);
+        if cov > 0.0 {
+            mask.set(cx, cy, white.scale_alpha(cov));
             for (nx, ny) in [(cx - 1, cy), (cx + 1, cy), (cx, cy - 1), (cx, cy + 1)] {
                 if nx >= 0 && ny >= 0 && nx < w && ny < h {
                     let vi = (ny as usize) * (w as usize) + (nx as usize);
@@ -74,29 +94,22 @@ pub fn wand_cutout(src: &TileSurface, seed: (i32, i32), tolerance: f32, feather:
     crate::filters::apply_mask(src, &bg_mask, true, 0.0)
 }
 
-/// Global non-contiguous color selection mask (`select_color`).
+/// Global non-contiguous Select by Color mask (`select_color`), matching GIMP's `gimp_pickable_contiguous_region_by_color`.
 pub fn select_by_color_mask(
     src: &TileSurface,
     target: PremulRgba,
     tolerance: f32,
     feather: f32,
 ) -> TileSurface {
-    let tol = tolerance.clamp(0.005, 1.0);
-    let soft = (tol * 0.25).max(0.01);
+    let tol = tolerance.clamp(0.0, 1.0);
+    let target_p = target.to_perceptual_srgba();
     let white = Srgb8::WHITE.to_premul_linear();
     let mut mask = TileSurface::new(src.width, src.height);
     for y in 0..src.height as i32 {
         for x in 0..src.width as i32 {
-            let px = src.get(x, y);
-            if px.0[3] <= 1e-5 {
-                continue;
-            }
-            let d = perceptual_color_dist(px, target);
-            if d < tol + soft {
-                let cov = (1.0 - (d - tol) / soft).clamp(0.0, 1.0);
-                if cov > 1e-4 {
-                    mask.set(x, y, white.scale_alpha(cov));
-                }
+            let cov = gimp_pixel_difference(target_p, src.get(x, y).to_perceptual_srgba(), tol, true);
+            if cov > 0.0 {
+                mask.set(x, y, white.scale_alpha(cov));
             }
         }
     }
@@ -115,8 +128,8 @@ pub fn apply_chroma_key(
     softness: f32,
     despill: f32,
 ) -> TileSurface {
-    let key = key_color.to_straight_linear();
-    let key_cb = rgb_to_cbcr([key[0], key[1], key[2]]);
+    let key = key_color.to_perceptual_srgba();
+    let key_cb = srgb_to_cbcr([key[0], key[1], key[2]]);
     let tol = tolerance.clamp(0.01, 0.9);
     let soft = softness.clamp(0.005, 0.5);
     let spill_amt = despill.clamp(0.0, 1.0);
@@ -130,8 +143,8 @@ pub fn apply_chroma_key(
             if px.0[3] <= 1e-6 {
                 continue;
             }
-            let [r, mut g, mut b, a] = px.to_straight_linear();
-            let cb = rgb_to_cbcr([r, g, b]);
+            let [r, mut g, mut b, a] = px.to_perceptual_srgba();
+            let cb = srgb_to_cbcr([r, g, b]);
             let dist = (cb[0] - key_cb[0]).hypot(cb[1] - key_cb[1]);
 
             let fg_alpha = if dist <= tol {
@@ -146,7 +159,6 @@ pub fn apply_chroma_key(
                 continue;
             }
 
-            // Suppress green/blue screen color spill on semi-transparent hair & lit rims
             if spill_amt > 0.0 {
                 if green_dominant {
                     let limit = r.max(b);
@@ -161,25 +173,21 @@ pub fn apply_chroma_key(
                 }
             }
 
-            out.set(x, y, PremulRgba::from_straight_linear(r, g, b, a * fg_alpha));
+            out.set(x, y, PremulRgba::from_perceptual_srgba(r, g, b, a * fg_alpha));
         }
     }
     out
 }
 
 #[inline]
-fn rgb_to_cbcr(rgb: [f32; 3]) -> [f32; 2] {
-    // Convert linear to perceptual gamma (~sqrt) for uniform chroma plane distance
-    let r = rgb[0].clamp(0.0, 1.0).sqrt();
-    let g = rgb[1].clamp(0.0, 1.0).sqrt();
-    let b = rgb[2].clamp(0.0, 1.0).sqrt();
+fn srgb_to_cbcr([r, g, b]: [f32; 3]) -> [f32; 2] {
     let y = 0.299 * r + 0.587 * g + 0.114 * b;
     let cb = (b - y) * 0.564;
     let cr = (r - y) * 0.713;
     [cb, cr]
 }
 
-/// Morphological dilation (`radius > 0` = `grow`) or erosion (`radius < 0` = `shrink`) on layer alpha.
+/// Morphological dilation (`radius > 0` = `grow`, `gimpoperationgrow.c`) or erosion (`radius < 0` = `shrink`, `gimpoperationshrink.c`) on layer alpha.
 pub fn morph_alpha(src: &TileSurface, radius_px: f32) -> TileSurface {
     let r = radius_px.abs().ceil() as i32;
     if r == 0 {
@@ -199,12 +207,9 @@ pub fn morph_alpha(src: &TileSurface, radius_px: f32) -> TileSurface {
             }
             let mut extremum_a = if dilate { 0.0_f32 } else { 1.0_f32 };
             let mut best_rgb = center;
+            // Note: GIMP `shrink` defaults `edge_lock = FALSE` (clamping image borders so canvas edges don't erode inward!)
             for ky in -r..=r {
                 let ny = y + ky;
-                if !dilate && (ny < 0 || ny >= h) {
-                    extremum_a = 0.0;
-                    break;
-                }
                 if ny < 0 || ny >= h {
                     continue;
                 }
@@ -213,11 +218,10 @@ pub fn morph_alpha(src: &TileSurface, radius_px: f32) -> TileSurface {
                         continue;
                     }
                     let nx = x + kx;
-                    let sample = if nx < 0 || nx >= w {
-                        PremulRgba::TRANSPARENT
-                    } else {
-                        src.get(nx, ny)
-                    };
+                    if nx < 0 || nx >= w {
+                        continue;
+                    }
+                    let sample = src.get(nx, ny);
                     if dilate {
                         if sample.0[3] > extremum_a {
                             extremum_a = sample.0[3];
@@ -248,12 +252,18 @@ pub fn border_alpha(src: &TileSurface, width_px: f32, color: Option<PremulRgba>)
     let grown = morph_alpha(src, half);
     let shrunk = morph_alpha(src, -half);
     let mut out = TileSurface::new(src.width, src.height);
-    let tint = color.unwrap_or_else(|| Srgb8::WHITE.to_premul_linear());
     for y in 0..src.height as i32 {
         for x in 0..src.width as i32 {
-            let rim_a = (grown.get(x, y).0[3] - shrunk.get(x, y).0[3]).clamp(0.0, 1.0);
-            if rim_a > 1e-4 {
-                out.set(x, y, tint.scale_alpha(rim_a));
+            let ga = grown.get(x, y).0[3];
+            let sa = shrunk.get(x, y).0[3];
+            let ba = (ga - sa).clamp(0.0, 1.0);
+            if ba > 1e-4 {
+                if let Some(c) = color {
+                    out.set(x, y, c.scale_alpha(ba));
+                } else {
+                    let [r, g, b, _] = grown.get(x, y).to_straight_linear();
+                    out.set(x, y, PremulRgba::from_straight_linear(r, g, b, ba));
+                }
             }
         }
     }

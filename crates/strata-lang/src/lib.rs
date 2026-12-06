@@ -2,7 +2,7 @@
 
 use strata_core::filters::{
     apply_color_balance, apply_curves, apply_drop_shadow, apply_film_grain, apply_hsl,
-    apply_levels, apply_mask, apply_outer_stroke, apply_temperature, apply_vignette, crop_surface,
+    apply_levels_full, apply_mask, apply_outer_stroke, apply_temperature, apply_vignette, crop_surface,
     fit_surface, flip_surface, gaussian_blur, resize_bilinear, rotate_surface, unsharp_mask,
 };
 use strata_core::select::{
@@ -64,7 +64,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
 
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     match topic.trim().to_ascii_lowercase().as_str() {
-        "blend" => Ok("Blend topic: 16 linear-premul modes: normal, multiply, screen, overlay, soft_light, hard_light, dodge, burn, add, subtract, diff, darken, lighten, lch_hue, lch_chroma, lch_color."),
+        "blend" => Ok("Blend topic (GIMP 2.10/3.0 parity):\n- RGB_LINEAR blend_space: normal (UNION), multiply, add, subtract, divide, darken, lighten (CLIP_TO_BACKDROP on layers).\n- RGB_PERCEPTUAL (sRGB) blend_space: screen, overlay, soft_light (Pegtop), hard_light, dodge, burn, diff, exclusion, grain_extract, grain_merge, vivid_light, pin_light, linear_light, linear_burn, hard_mix, hsv_hue, hsv_saturation, hsl_color, hsv_value.\n- CIE 1976 LAB (D50) blend_space: lch_hue, lch_chroma, lch_color, lch_lightness."),
         "color" => Ok("Color topic: levels(black=0..255, gamma=0.1..5.0, white=0..255) | curves([(in,out),...]) | hsl(h=-180..180, s=-1..1, l=-1..1) | temp(k=-100..100)."),
         "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\"). String concat: \"#\" + str(i)."),
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
@@ -1629,7 +1629,9 @@ impl<'a> EvalEnv<'a> {
                 let black = args.num(0, "black", 0.0)? as f32;
                 let gamma = args.num(1, "gamma", 1.0)? as f32;
                 let white = args.num(2, "white", 255.0)? as f32;
-                layer.surface = apply_levels(&layer.surface, black, gamma, white);
+                let out_black = args.num(3, "out_black", 0.0)? as f32;
+                let out_white = args.num(4, "out_white", 255.0)? as f32;
+                layer.surface = apply_levels_full(&layer.surface, black, gamma, white, out_black, out_white);
             }
             "curves" => {
                 let pts_val = args
@@ -1727,6 +1729,7 @@ impl<'a> EvalEnv<'a> {
                 let merged = args.bool_val(5, "merged", false)?;
                 let taper = args.pair_f32(6, "taper", (0.0, 0.0))?;
                 let sym = SymmetryMode::parse(&args.str_val(7, "sym", "none")?)?;
+                let no_erasing = args.bool_val(8, "no_erasing", false)?;
                 let merged_surf = if merged { Some(self.scene.flatten()) } else { None };
                 paint_smudge(
                     &mut layer.surface,
@@ -1736,6 +1739,7 @@ impl<'a> EvalEnv<'a> {
                     rate,
                     flow,
                     color,
+                    no_erasing,
                     taper,
                     sym,
                     &mut layer.telemetry,

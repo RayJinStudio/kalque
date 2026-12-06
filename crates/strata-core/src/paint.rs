@@ -1,4 +1,5 @@
-//! Clean-room headless Brush, Wet/Dry Smudge, Red-Black SOR Laplace Heal, Dodge/Burn, Convolve & Contour Engine.
+//! GIMP-parity Headless Brush (`gimpbrushgenerated.c`), Wet/Dry Smudge (`gimpsmudge.c` + `gimp-gegl-loops.cc`),
+//! Perceptual Red-Black SOR Laplace Heal (`gimpheal.c`), Dodge/Burn (`gimpdodgeburn.c`), Convolve (`gimpconvolve.c`), and Texture Brush Engine.
 
 use crate::color::{BlendMode, PremulRgba};
 use crate::tile::TileSurface;
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct BrushSpec {
     pub radius: f32,
     pub hardness: f32,
+    /// Spacing as a fraction of brush **diameter** (`2 * radius`), matching GIMP (`0.10` = 10% of diameter).
     pub spacing: f32,
     pub aspect: f32,
     pub angle_deg: f32,
@@ -20,7 +22,7 @@ impl Default for BrushSpec {
         Self {
             radius: 14.0,
             hardness: 0.5,
-            spacing: 0.12,
+            spacing: 0.10,
             aspect: 1.0,
             angle_deg: 0.0,
             jitter: 0.0,
@@ -81,26 +83,56 @@ impl Rng64 {
     }
 }
 
-/// Evaluate brush dab falloff weight in `[0, 1]` at offset `(dx, dy)` from dab center.
+/// Exact `gauss()` helper from GIMP `app/core/gimpbrushgenerated.c` lines 390–406.
 #[inline]
-fn brush_mask(dx: f32, dy: f32, r: f32, hardness: f32, aspect: f32, cos_a: f32, sin_a: f32) -> f32 {
+fn gimp_gauss_profile(mut f: f32) -> f32 {
+    if f < -0.5 {
+        f = -1.0 - f;
+        return 2.0 * f * f;
+    }
+    if f < 0.5 {
+        return 1.0 - 2.0 * f * f;
+    }
+    if f < 1.0 {
+        f = 1.0 - f;
+        return 2.0 * f * f;
+    }
+    0.0
+}
+
+/// Exact GIMP generated brush mask evaluation (`gimp_brush_generated_calc_lut` + `gimp_brush_generated_calc`,
+/// `app/core/gimpbrushgenerated.c` lines 409–560):
+/// - `exponent = 0.4 / (1.0 - hardness)` (or `1e6` as `hardness -> 1.0`)
+/// - 8x oversampled 1px radial moving-average (`[d - 0.5, d + 0.5]`) for exact 1px anti-aliased hard edges
+/// - `tx = c*dx - s*dy`, `ty = |s*dx + c*dy| * aspect_ratio` (`aspect >= 1.0` compresses minor axis `short_radius = r / aspect`).
+#[inline]
+pub fn brush_mask(dx: f32, dy: f32, r: f32, hardness: f32, aspect: f32, cos_a: f32, sin_a: f32) -> f32 {
     if r <= 0.25 {
         return 0.0;
     }
-    let rx = (dx * cos_a + dy * sin_a) / r;
-    let ry = ((-dx * sin_a + dy * cos_a) * aspect.max(0.1)) / r;
-    let d = (rx * rx + ry * ry).sqrt();
-    if d >= 1.0 {
+    let aspect_c = aspect.clamp(1.0, 20.0);
+    let tx = dx * cos_a - dy * sin_a;
+    let ty = (dx * sin_a + dy * cos_a).abs() * aspect_c;
+    let d = tx.hypot(ty);
+    if d >= r + 0.5 {
         return 0.0;
     }
-    let h = hardness.clamp(0.0, 0.999);
-    if d <= h {
-        1.0
+    let h = hardness.clamp(0.0, 1.0);
+    let exponent = if (1.0 - h) < 4e-7 {
+        1_000_000.0
     } else {
-        let t = (d - h) / (1.0 - h);
-        // Smooth cubic Hermite falloff matching studio soft airbrush profile
-        1.0 - t * t * (3.0 - 2.0 * t)
+        0.4 / (1.0 - h)
+    };
+
+    const OVERSAMPLING: usize = 8;
+    let mut sum = 0.0_f32;
+    for k in 0..OVERSAMPLING {
+        let sample_d = (d - 0.5 + (k as f32 + 0.5) / OVERSAMPLING as f32).abs();
+        if sample_d <= r {
+            sum += gimp_gauss_profile((sample_d / r).powf(exponent));
+        }
     }
+    (sum / OVERSAMPLING as f32).clamp(0.0, 1.0)
 }
 
 #[inline]
@@ -121,10 +153,7 @@ fn taper_factor(u: f32, taper: (f32, f32)) -> f32 {
 
 /// Generate smooth Catmull-Rom spline polyline through control points.
 pub fn sample_catmull_rom(pts: &[(f32, f32)], segs_per_span: usize) -> Vec<(f32, f32)> {
-    if pts.len() < 2 {
-        return pts.to_vec();
-    }
-    if pts.len() == 2 {
+    if pts.len() <= 2 {
         return pts.to_vec();
     }
     let segs = segs_per_span.max(8);
@@ -208,7 +237,6 @@ pub fn extract_alpha_contours(surf: &TileSurface, side: &str, normal_offset: f32
             if a_l >= 0.45 && a_r >= 0.45 && a_u >= 0.45 && a_d >= 0.45 {
                 continue;
             }
-            // Outward normal points opposite to alpha gradient
             let gx = a_r - a_l;
             let gy = a_d - a_u;
             let glen = (gx * gx + gy * gy).sqrt();
@@ -242,7 +270,6 @@ pub fn extract_alpha_contours(surf: &TileSurface, side: &str, normal_offset: f32
     }
     boundary_pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Split into contiguous chains whenever jump > 12 px and subsample cleanly
     let mut chains: Vec<Vec<(f32, f32)>> = Vec::new();
     let mut cur: Vec<(f32, f32)> = Vec::new();
     for (_, px, py) in boundary_pts {
@@ -345,7 +372,7 @@ fn expand_symmetry(
     out
 }
 
-/// Paint brush stroke along one or more curves with pressure taper, jitter, symmetry, and blend mode.
+/// Paint brush stroke along curves using GIMP's diameter-based spacing (`2 * r * spacing`) and generated brush LUT.
 pub fn paint_stroke(
     surf: &mut TileSurface,
     chains: &[Vec<(f32, f32)>],
@@ -360,7 +387,7 @@ pub fn paint_stroke(
     let mut rng = Rng64::new(brush.seed);
     let ang = brush.angle_deg.to_radians();
     let (cos_a, sin_a) = (ang.cos(), ang.sin());
-    let step = (brush.radius * brush.spacing).max(0.75);
+    let step = (2.0 * brush.radius * brush.spacing.max(0.01)).max(0.75);
 
     for ch in &all_chains {
         telemetry.spine_preview.push(ch.clone());
@@ -390,9 +417,35 @@ pub fn paint_stroke(
     }
 }
 
-/// Clean-room Wet/Dry Smudge Accumulator:
-/// `Accum_t = rate * Accum_{t-1} + (1 - rate) * I_under`
-/// `Paint_t = (1 - flow) * Accum_t + flow * C_brush`
+/// Exact `gimp_gegl_smudge_with_paint_blend` (`app/gegl/gimp-gegl-loops.cc`):
+/// Alpha-weighted straight-linear blend with optional `no_erasing_src2`.
+#[inline]
+fn gimp_smudge_blend_straight(
+    src1: [f32; 4],
+    src1_rate: f32,
+    src2: [f32; 4],
+    src2_rate: f32,
+    no_erasing_src2: bool,
+) -> [f32; 4] {
+    let orig_src2_a = src2[3];
+    let a1 = src1_rate * src1[3];
+    let a2 = src2_rate * orig_src2_a;
+    let mut res_a = a1 + a2;
+    if res_a <= 1e-7 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    let inv_a = 1.0 / res_a;
+    let r = (src1[0] * a1 + src2[0] * a2) * inv_a;
+    let g = (src1[1] * a1 + src2[1] * a2) * inv_a;
+    let b = (src1[2] * a1 + src2[2] * a2) * inv_a;
+    if no_erasing_src2 {
+        res_a = res_a.max(orig_src2_a);
+    }
+    [r, g, b, res_a.clamp(0.0, 1.0)]
+}
+
+/// GIMP-parity Wet/Dry Smudge (`app/paint/gimpsmudge.c` + `gimp_gegl_smudge_with_paint` + `gimp:replace`):
+/// Operates in straight linear `RGBA float` with exact alpha-weighted blending and `no_erasing` support.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_smudge(
     surf: &mut TileSurface,
@@ -402,18 +455,21 @@ pub fn paint_smudge(
     rate: f32,
     flow: f32,
     brush_color: Option<PremulRgba>,
+    no_erasing: bool,
     taper: (f32, f32),
     sym: SymmetryMode,
     telemetry: &mut PaintTelemetry,
 ) {
-    let rate_c = rate.clamp(0.01, 0.995);
+    let rate_c = rate.clamp(0.0, 1.0);
     let flow_c = flow.clamp(0.0, 1.0);
     let all_chains = expand_symmetry(chains, surf.width, surf.height, sym);
     let ang = brush.angle_deg.to_radians();
     let (cos_a, sin_a) = (ang.cos(), ang.sin());
     let ir = brush.radius.ceil() as i32 + 1;
     let dim = (ir * 2 + 1) as usize;
-    let step = (brush.radius * brush.spacing).max(0.75);
+    let step = (2.0 * brush.radius * brush.spacing.max(0.01)).max(0.75);
+    let bc_straight = brush_color.map(PremulRgba::to_straight_linear);
+    let brush_a = bc_straight.map_or(0.0, |c| flow_c * c[3]);
 
     for ch in &all_chains {
         telemetry.spine_preview.push(ch.clone());
@@ -421,15 +477,15 @@ pub fn paint_smudge(
         if samples.is_empty() {
             continue;
         }
-        // Initialize floating-point accumulator centered on initial painthit
-        let mut accum = vec![PremulRgba::TRANSPARENT; dim * dim];
+        // Initialize straight-linear RGBA accumulator under initial painthit (`gimp_smudge_start`)
+        let mut accum = vec![[0.0_f32; 4]; dim * dim];
         let (sx0, sy0, _) = samples[0];
         let src_pick = merged_ref.unwrap_or(surf);
         for ay in 0..dim {
             let fy = sy0 + (ay as i32 - ir) as f32;
             for ax in 0..dim {
                 let fx = sx0 + (ax as i32 - ir) as f32;
-                accum[ay * dim + ax] = src_pick.sample_bilinear(fx, fy);
+                accum[ay * dim + ax] = src_pick.sample_bilinear(fx, fy).to_straight_linear();
             }
         }
 
@@ -449,20 +505,45 @@ pub fn paint_smudge(
                         continue;
                     }
                     let idx = ay * dim + ax;
-                    let under = surf.get(px, py);
-                    let next_acc = under.lerp(accum[idx], rate_c);
+                    let under_premul = surf.get(px, py);
+                    let canvas_px = if let Some(mref) = merged_ref {
+                        mref.get(px, py).to_straight_linear()
+                    } else {
+                        under_premul.to_straight_linear()
+                    };
+
+                    // Step 1: `gimp_gegl_smudge_with_paint_blend(accum, rate, canvas, 1 - rate, accum, no_erasing)`
+                    let next_acc = gimp_smudge_blend_straight(
+                        accum[idx],
+                        rate_c,
+                        canvas_px,
+                        1.0 - rate_c,
+                        no_erasing,
+                    );
                     accum[idx] = next_acc;
 
                     let mask_w = brush_mask(off_x, off_y, r, brush.hardness, brush.aspect, cos_a, sin_a);
                     if mask_w <= 1e-4 {
                         continue;
                     }
-                    let paint = match (brush_color, flow_c > 1e-4) {
-                        (Some(bc), true) => next_acc.lerp(bc, flow_c),
+
+                    // Step 2: `gimp_gegl_smudge_with_paint_blend(brush_color, flow, accum, 1 - flow, paint, no_erasing)`
+                    let paint_straight = match (bc_straight, brush_a > 1e-6) {
+                        (Some(bc), true) => {
+                            gimp_smudge_blend_straight(bc, flow_c, next_acc, 1.0 - flow_c, no_erasing)
+                        }
                         _ => next_acc,
                     };
-                    let prev_alpha = under.0[3];
-                    let out = under.lerp(paint, (mask_w * tf).clamp(0.0, 1.0));
+                    let paint_premul = PremulRgba::from_straight_linear(
+                        paint_straight[0],
+                        paint_straight[1],
+                        paint_straight[2],
+                        paint_straight[3],
+                    );
+
+                    // Step 3: `gimp_brush_core_replace_canvas` (`gimp:replace` in UNION mode == premul lerp!)
+                    let prev_alpha = under_premul.0[3];
+                    let out = under_premul.lerp(paint_premul, (mask_w * tf).clamp(0.0, 1.0));
                     if prev_alpha > 0.95 && out.0[3] < 0.5 {
                         telemetry.tear_pixels += 1;
                     }
@@ -474,7 +555,11 @@ pub fn paint_smudge(
     }
 }
 
-/// Clean-room 2D Laplace Red-Black Gauss-Seidel SOR seamless spot healing (`\nabla^2 R = 0`).
+/// GIMP-parity 2D Laplace Red-Black Gauss-Seidel SOR Healing (`app/paint/gimpheal.c` lines 190–568):
+/// - Operates in **perceptual `R'G'B'A float`** (`/* heal should work in perceptual space */`) across all 4 channels
+/// - Uses GIMP's exact adaptive SOR factor `w = 0.25 * (2.0 - 1.0 / (0.1575 * sqrt(nmask) + 0.8))`
+/// - Uses zero-flux Neumann conditions on patch/canvas edges (`Adiag = 4 - edge_count`) and Dirichlet outside `mask`
+/// - Converges at `err < (0.1 / 255.0)^2 * w^2` up to `MAX_ITER = 500`.
 pub fn paint_heal_spot(
     surf: &mut TileSurface,
     target: (f32, f32),
@@ -484,91 +569,129 @@ pub fn paint_heal_spot(
 ) {
     let r = radius.clamp(2.0, 128.0);
     let ir = r.ceil() as i32 + 2;
-    let dim = (ir * 2 + 1) as usize;
-    let tx0 = target.0.round() as i32 - ir;
-    let ty0 = target.1.round() as i32 - ir;
-    let sx0 = source.0.round() as i32 - ir;
-    let sy0 = source.1.round() as i32 - ir;
+    let tx_min = (target.0.round() as i32 - ir).max(0);
+    let ty_min = (target.1.round() as i32 - ir).max(0);
+    let tx_max = (target.0.round() as i32 + ir).min(surf.width as i32 - 1);
+    let ty_max = (target.1.round() as i32 + ir).min(surf.height as i32 - 1);
+    if tx_max <= tx_min || ty_max <= ty_min {
+        return;
+    }
 
-    let mut inside = vec![false; dim * dim];
-    let mut src_patch = vec![[0.0_f32; 4]; dim * dim];
-    let mut diff = vec![[0.0_f32; 3]; dim * dim];
+    let width = (tx_max - tx_min + 1) as usize;
+    let height = (ty_max - ty_min + 1) as usize;
+    let shift_x = (source.0 - target.0).round() as i32;
+    let shift_y = (source.1 - target.1).round() as i32;
 
-    for j in 0..dim {
-        let dy = (j as i32 - ir) as f32;
-        for i in 0..dim {
-            let dx = (i as i32 - ir) as f32;
-            let idx = j * dim + i;
-            let d = dx.hypot(dy);
-            let t_px = surf.get_clamped(tx0 + i as i32, ty0 + j as i32).to_straight_linear();
-            let s_px = surf.get_clamped(sx0 + i as i32, sy0 + j as i32).to_straight_linear();
-            src_patch[idx] = [s_px[0], s_px[1], s_px[2], t_px[3]];
-            diff[idx] = [t_px[0] - s_px[0], t_px[1] - s_px[1], t_px[2] - s_px[2]];
-            if d < r && j > 0 && j + 1 < dim && i > 0 && i + 1 < dim {
-                inside[idx] = true;
+    let mut mask = vec![0_u8; width * height];
+    let mut soft_mask = vec![0.0_f32; width * height];
+    let mut src_patch = vec![[0.0_f32; 4]; width * height];
+    // `diff` includes 1 extra zero sentinel slot at index `width * height` matching `gimpheal.c` line 375!
+    let zero_slot = width * height;
+    let mut diff = vec![[0.0_f32; 4]; width * height + 1];
+
+    for j in 0..height {
+        let py = ty_min + j as i32;
+        let dy = py as f32 + 0.5 - target.1;
+        for i in 0..width {
+            let px = tx_min + i as i32;
+            let dx = px as f32 + 0.5 - target.0;
+            let idx = j * width + i;
+
+            let dest_p = surf.get(px, py).to_perceptual_srgba();
+            let src_p = surf
+                .get_clamped(px + shift_x, py + shift_y)
+                .to_perceptual_srgba();
+            src_patch[idx] = src_p;
+            diff[idx] = [
+                dest_p[0] - src_p[0],
+                dest_p[1] - src_p[1],
+                dest_p[2] - src_p[2],
+                dest_p[3] - src_p[3],
+            ];
+
+            // `gimp_brush_core_get_brush_mask(..., GIMP_BRUSH_HARD)` -> `Y u8` mask
+            let m = brush_mask(dx, dy, r, 1.0, 1.0, 1.0, 0.0);
+            soft_mask[idx] = m;
+            mask[idx] = (m * 255.0 + 0.5) as u8;
+        }
+    }
+
+    // Build Red-Black checkerboard stencil (`gimp_heal_laplace_loop`, lines 383–404)
+    let mut a_diag: Vec<f32> = Vec::with_capacity(width * height);
+    let mut a_idx: Vec<[usize; 5]> = Vec::with_capacity(width * height);
+    for parity in 0..2 {
+        for j in 0..height {
+            let mut i = (j & 1) ^ parity;
+            while i < width {
+                let idx = j * width + i;
+                if mask[idx] != 0 {
+                    let diag = 4
+                        - usize::from(j == 0)
+                        - usize::from(i == 0)
+                        - usize::from(j + 1 == height)
+                        - usize::from(i + 1 == width);
+                    let n_right = if i + 1 < width { idx + 1 } else { zero_slot };
+                    let n_down = if j + 1 < height { idx + width } else { zero_slot };
+                    let n_left = if i > 0 { idx - 1 } else { zero_slot };
+                    let n_up = if j > 0 { idx - width } else { zero_slot };
+                    a_diag.push(diag as f32);
+                    a_idx.push([idx, n_right, n_down, n_left, n_up]);
+                }
+                i += 2;
             }
         }
     }
 
-    // Solve Laplace equation \Delta diff = 0 via Red-Black Gauss-Seidel SOR (omega = 1.78)
-    let omega = 1.78_f32;
-    for _iter in 0..80 {
-        let mut max_delta = 0.0_f32;
-        for parity in 0..2 {
-            for j in 1..(dim - 1) {
-                for i in 1..(dim - 1) {
-                    if (i + j) % 2 != parity {
-                        continue;
-                    }
-                    let idx = j * dim + i;
-                    if !inside[idx] {
-                        continue;
-                    }
-                    for c in 0..3 {
-                        let avg = 0.25
-                            * (diff[idx - 1][c]
-                                + diff[idx + 1][c]
-                                + diff[idx - dim][c]
-                                + diff[idx + dim][c]);
-                        let next = diff[idx][c] + omega * (avg - diff[idx][c]);
-                        max_delta = max_delta.max((next - diff[idx][c]).abs());
-                        diff[idx][c] = next;
-                    }
-                }
+    let nmask = a_diag.len();
+    if nmask == 0 {
+        return;
+    }
+
+    // Empirically optimal over-relaxation factor from `gimpheal.c` lines 410–413
+    let w = (2.0 - 1.0 / (0.1575 * (nmask as f32).sqrt() + 0.8)) * 0.25;
+    for d in &mut a_diag {
+        *d *= w;
+    }
+    let eps_sq = (0.1_f32 / 255.0) * (0.1_f32 / 255.0) * w * w;
+
+    for _iter in 0..500 {
+        let mut err = 0.0_f32;
+        for (m_i, &[j0, j1, j2, j3, j4]) in a_idx.iter().enumerate() {
+            let a = a_diag[m_i];
+            for k in 0..4 {
+                let sum_nb = diff[j1][k] + diff[j2][k] + diff[j3][k] + diff[j4][k];
+                let d_step = a * diff[j0][k] - w * sum_nb;
+                diff[j0][k] -= d_step;
+                err += d_step * d_step;
             }
         }
-        if max_delta < 1e-3 {
+        if err < eps_sq {
             break;
         }
     }
 
     let mut seam_sq = 0.0_f32;
     let mut seam_n = 0_usize;
-    for j in 1..(dim - 1) {
-        let dy = (j as i32 - ir) as f32;
-        for i in 1..(dim - 1) {
-            let dx = (i as i32 - ir) as f32;
-            let idx = j * dim + i;
-            if !inside[idx] {
+    for j in 0..height {
+        let py = ty_min + j as i32;
+        let dy = py as f32 + 0.5 - target.1;
+        for i in 0..width {
+            let px = tx_min + i as i32;
+            let dx = px as f32 + 0.5 - target.0;
+            let idx = j * width + i;
+            let m = soft_mask[idx];
+            if m <= 1e-4 {
                 continue;
             }
-            let d = dx.hypot(dy);
-            let feather = ((r - d) / (r * 0.15).max(1.5)).clamp(0.0, 1.0);
-            let px = tx0 + i as i32;
-            let py = ty0 + j as i32;
             let orig = surf.get(px, py);
-            let healed_rgb = [
+            let healed = PremulRgba::from_perceptual_srgba(
                 (src_patch[idx][0] + diff[idx][0]).clamp(0.0, 1.0),
                 (src_patch[idx][1] + diff[idx][1]).clamp(0.0, 1.0),
                 (src_patch[idx][2] + diff[idx][2]).clamp(0.0, 1.0),
-            ];
-            let healed = PremulRgba::from_straight_linear(
-                healed_rgb[0],
-                healed_rgb[1],
-                healed_rgb[2],
-                src_patch[idx][3],
+                (src_patch[idx][3] + diff[idx][3]).clamp(0.0, 1.0),
             );
-            let out = orig.lerp(healed, feather);
+            let out = orig.lerp(healed, m);
+            let d = dx.hypot(dy);
             if (r - d).abs() <= 1.5 {
                 let jump = (out.relative_luminance() - orig.relative_luminance()).abs();
                 seam_sq += jump * jump;
@@ -594,13 +717,25 @@ pub fn paint_heal_line(
     telemetry: &mut PaintTelemetry,
 ) {
     telemetry.spine_preview.push(vec![from, to]);
-    let samples = resample_arc_length(&[from, to], (radius * 0.65).max(2.0));
+    let samples = resample_arc_length(&[from, to], (radius * 0.50).max(2.0));
     for (x, y, _) in samples {
         paint_heal_spot(surf, (x, y), (x + offset.0, y + offset.1), radius, telemetry);
     }
 }
 
-/// Local Dodge (`dodge = true`) or Burn (`dodge = false`) sculpting over shadows/midtones/highlights.
+#[inline]
+fn odd_powf(x: f32, y: f32) -> f32 {
+    if x >= 0.0 {
+        x.powf(y)
+    } else {
+        -((-x).powf(y))
+    }
+}
+
+/// GIMP-parity Dodge / Burn (`app/paint/gimpdodgeburn.c` + `gimp_gegl_dodgeburn` in `gimp-gegl-loops.cc`):
+/// - Operates in **perceptual `R'G'B'A float`**
+/// - Uses `GIMP_PAINT_CONSTANT` stroke-level accumulated mask over `orig_image` so overlapping dabs never over-expose
+/// - Exact transfer formulas for `Highlights`, `Midtones` (`odd_powf`), and `Shadows`.
 pub fn paint_dodge_burn(
     surf: &mut TileSurface,
     chains: &[Vec<(f32, f32)>],
@@ -610,43 +745,77 @@ pub fn paint_dodge_burn(
     is_dodge: bool,
     telemetry: &mut PaintTelemetry,
 ) {
-    let step = (radius * 0.18).max(1.0);
-    let exp = exposure.clamp(0.02, 1.0);
+    let step = (2.0 * radius * 0.10).max(1.0);
+    let signed_exp = if is_dodge {
+        exposure.clamp(0.0, 1.0)
+    } else {
+        -exposure.clamp(0.0, 1.0)
+    };
     let ir = radius.ceil() as i32 + 1;
+    let w_img = surf.width as usize;
+    let h_img = surf.height as usize;
+    let orig_surf = surf.clone();
+    let mut stroke_mask = vec![0.0_f32; w_img * h_img];
+    let range_low = range.trim().to_ascii_lowercase();
+
     for ch in chains {
         telemetry.spine_preview.push(ch.clone());
         for (sx, sy, _) in resample_arc_length(ch, step) {
             for dy in -ir..=ir {
                 let py = sy.round() as i32 + dy;
+                if py < 0 || py >= h_img as i32 {
+                    continue;
+                }
                 for dx in -ir..=ir {
                     let px = sx.round() as i32 + dx;
-                    let w = brush_mask(dx as f32, dy as f32, radius, 0.25, 1.0, 1.0, 0.0);
-                    if w <= 1e-4 {
+                    if px < 0 || px >= w_img as i32 {
                         continue;
                     }
-                    let cur = surf.get(px, py);
-                    if cur.0[3] <= 1e-6 {
+                    let dab_w = brush_mask(dx as f32, dy as f32, radius, 0.25, 1.0, 1.0, 0.0);
+                    if dab_w <= 1e-4 {
                         continue;
                     }
-                    let [r, g, b, a] = cur.to_straight_linear();
-                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    let tonal_w = match range.to_ascii_lowercase().as_str() {
-                        "shadows" => (1.0 - lum * 1.5).clamp(0.0, 1.0),
-                        "highlights" => ((lum - 0.35) * 1.5).clamp(0.0, 1.0),
-                        _ => 1.0 - (lum - 0.5).abs() * 1.6, // midtones
+                    let idx = (py as usize) * w_img + (px as usize);
+                    // `GIMP_PAINT_CONSTANT` accumulates dab mask in `canvas_buf` up to 1.0
+                    let m = (stroke_mask[idx] + dab_w).min(1.0);
+                    stroke_mask[idx] = m;
+
+                    let orig = orig_surf.get(px, py);
+                    if orig.0[3] <= 1e-6 {
+                        continue;
+                    }
+                    let [r, g, b, a] = orig.to_perceptual_srgba();
+                    let map_ch = |s: f32| -> f32 {
+                        match range_low.as_str() {
+                            "highlights" => s * (1.0 + signed_exp * (1.0 / 3.0)),
+                            "shadows" => {
+                                let factor = signed_exp.abs() * (1.0 / 3.0);
+                                if signed_exp >= 0.0 {
+                                    factor + s - factor * s
+                                } else if s < factor {
+                                    0.0
+                                } else {
+                                    (s - factor) / (1.0 - factor).max(1e-6)
+                                }
+                            }
+                            _ => {
+                                // midtones
+                                let factor = if signed_exp < 0.0 {
+                                    1.0 - signed_exp * (1.0 / 3.0)
+                                } else {
+                                    1.0 / (1.0 + signed_exp)
+                                };
+                                odd_powf(s, factor)
+                            }
+                        }
                     };
-                    let strength = w * tonal_w * exp * 0.18;
-                    let gain = if is_dodge { 1.0 + strength } else { (1.0 - strength).max(0.0) };
-                    surf.set(
-                        px,
-                        py,
-                        PremulRgba::from_straight_linear(
-                            (r * gain).clamp(0.0, 1.0),
-                            (g * gain).clamp(0.0, 1.0),
-                            (b * gain).clamp(0.0, 1.0),
-                            a,
-                        ),
+                    let dodged = PremulRgba::from_perceptual_srgba(
+                        map_ch(r).clamp(0.0, 1.0),
+                        map_ch(g).clamp(0.0, 1.0),
+                        map_ch(b).clamp(0.0, 1.0),
+                        a,
                     );
+                    surf.set(px, py, orig.lerp(dodged, m));
                 }
             }
             telemetry.dabs_applied += 1;
@@ -654,7 +823,10 @@ pub fn paint_dodge_burn(
     }
 }
 
-/// Local Blur/Sharpen brush (`convolve`) or soft Eraser (`erase`).
+/// GIMP-parity Convolve (`Blur` / `Sharpen` brush, `app/paint/gimpconvolve.c` lines 43–46 & 242–274)
+/// and Eraser (`app/paint/gimperaser.c`):
+/// - Uses GIMP's exact 3x3 matrix (`MIN_BLUR=64..MAX_BLUR=0.25`, `MIN_SHARPEN=-512..MAX_SHARPEN=-64`),
+///   alpha-weighted RGB convolution, and `GIMP_PAINT_INCREMENTAL` per-dab canvas updates.
 pub fn paint_convolve_or_erase(
     surf: &mut TileSurface,
     chains: &[Vec<(f32, f32)>],
@@ -664,52 +836,94 @@ pub fn paint_convolve_or_erase(
     mode: &str,
     telemetry: &mut PaintTelemetry,
 ) {
-    let step = (radius * 0.22).max(1.0);
+    let step = (2.0 * radius * 0.10).max(1.0);
     let ir = radius.ceil() as i32 + 1;
     let is_erase = mode == "erase";
     let is_sharpen = mode == "sharpen";
-    let snap = if !is_erase { Some(surf.clone()) } else { None };
+    let percent = amount.clamp(0.0, 1.0);
+    let center_weight = if is_sharpen {
+        -512.0 + percent * (-64.0 - (-512.0))
+    } else {
+        64.0 + percent * (0.25 - 64.0)
+    };
 
     for ch in chains {
         telemetry.spine_preview.push(ch.clone());
         for (sx, sy, _) in resample_arc_length(ch, step) {
-            for dy in -ir..=ir {
-                let py = sy.round() as i32 + dy;
-                for dx in -ir..=ir {
-                    let px = sx.round() as i32 + dx;
-                    let w = brush_mask(dx as f32, dy as f32, radius, hardness, 1.0, 1.0, 0.0);
-                    if w <= 1e-4 {
-                        continue;
-                    }
-                    let cur = surf.get(px, py);
-                    if cur.0[3] <= 1e-6 {
-                        continue;
-                    }
-                    if is_erase {
-                        surf.set(px, py, cur.scale_alpha(1.0 - w * amount.clamp(0.0, 1.0)));
-                    } else if let Some(ref ref_surf) = snap {
-                        // 3x3 neighborhood local average
-                        let mut avg = [0.0_f32; 4];
-                        for ky in -1..=1 {
-                            for kx in -1..=1 {
-                                let p = ref_surf.get_clamped(px + kx, py + ky).0;
-                                for c in 0..4 {
-                                    avg[c] += p[c] * (1.0 / 9.0);
-                                }
+            let x0 = (sx.round() as i32 - ir).max(0);
+            let x1 = (sx.round() as i32 + ir).min(surf.width as i32 - 1);
+            let y0 = (sy.round() as i32 - ir).max(0);
+            let y1 = (sy.round() as i32 + ir).min(surf.height as i32 - 1);
+            if x0 > x1 || y0 > y1 {
+                continue;
+            }
+
+            if is_erase {
+                for py in y0..=y1 {
+                    let dy = (py - sy.round() as i32) as f32;
+                    for px in x0..=x1 {
+                        let dx = (px - sx.round() as i32) as f32;
+                        let w = brush_mask(dx, dy, radius, hardness, 1.0, 1.0, 0.0);
+                        if w > 1e-4 {
+                            let cur = surf.get(px, py);
+                            if cur.0[3] > 1e-6 {
+                                surf.set(px, py, cur.scale_alpha((1.0 - w * percent).clamp(0.0, 1.0)));
                             }
                         }
-                        let k = (w * amount.clamp(0.05, 1.0) * 0.45).clamp(0.0, 1.0);
-                        let target = if is_sharpen {
-                            PremulRgba([
-                                (cur.0[0] + (cur.0[0] - avg[0]) * 1.5).clamp(0.0, cur.0[3]),
-                                (cur.0[1] + (cur.0[1] - avg[1]) * 1.5).clamp(0.0, cur.0[3]),
-                                (cur.0[2] + (cur.0[2] - avg[2]) * 1.5).clamp(0.0, cur.0[3]),
-                                cur.0[3],
-                            ])
+                    }
+                }
+            } else {
+                // Copy current dab ROI (`GIMP_PAINT_INCREMENTAL`), convolve with GIMP's 3x3 matrix, then replace!
+                let bw = (x1 - x0 + 3) as usize;
+                let bh = (y1 - y0 + 3) as usize;
+                let mut roi = vec![[0.0_f32; 4]; bw * bh];
+                for ry in 0..bh {
+                    for rx in 0..bw {
+                        roi[ry * bw + rx] = surf
+                            .get_clamped(x0 - 1 + rx as i32, y0 - 1 + ry as i32)
+                            .to_straight_linear();
+                    }
+                }
+
+                let divisor_a = 8.0 + center_weight;
+                for py in y0..=y1 {
+                    let dy = (py - sy.round() as i32) as f32;
+                    let ry = (py - y0 + 1) as usize;
+                    for px in x0..=x1 {
+                        let dx = (px - sx.round() as i32) as f32;
+                        let w = brush_mask(dx, dy, radius, hardness, 1.0, 1.0, 0.0);
+                        if w <= 1e-4 {
+                            continue;
+                        }
+                        let rx = (px - x0 + 1) as usize;
+                        let mut sum_rgb = [0.0_f32; 3];
+                        let mut sum_a = 0.0_f32;
+                        let mut rgb_div = 0.0_f32;
+                        for ky in 0..3 {
+                            for kx in 0..3 {
+                                let k_w = if kx == 1 && ky == 1 { center_weight } else { 1.0 };
+                                let p = roi[(ry + ky - 1) * bw + (rx + kx - 1)];
+                                let aw = k_w * p[3];
+                                sum_rgb[0] += aw * p[0];
+                                sum_rgb[1] += aw * p[1];
+                                sum_rgb[2] += aw * p[2];
+                                rgb_div += aw;
+                                sum_a += k_w * p[3];
+                            }
+                        }
+                        let out_a = (sum_a / divisor_a).clamp(0.0, 1.0);
+                        let conv_px = if rgb_div.abs() > 1e-6 && out_a > 1e-6 {
+                            PremulRgba::from_straight_linear(
+                                (sum_rgb[0] / rgb_div).clamp(0.0, 1.0),
+                                (sum_rgb[1] / rgb_div).clamp(0.0, 1.0),
+                                (sum_rgb[2] / rgb_div).clamp(0.0, 1.0),
+                                out_a,
+                            )
                         } else {
-                            PremulRgba(avg)
+                            PremulRgba::TRANSPARENT
                         };
-                        surf.set(px, py, cur.lerp(target, k));
+                        let cur = surf.get(px, py);
+                        surf.set(px, py, cur.lerp(conv_px, w));
                     }
                 }
             }
@@ -727,7 +941,7 @@ pub fn paint_clone(
     telemetry: &mut PaintTelemetry,
 ) {
     let snap = surf.clone();
-    let step = (brush.radius * brush.spacing).max(1.0);
+    let step = (2.0 * brush.radius * brush.spacing.max(0.01)).max(1.0);
     let ir = brush.radius.ceil() as i32 + 1;
     let ang = brush.angle_deg.to_radians();
     let (cos_a, sin_a) = (ang.cos(), ang.sin());
@@ -817,7 +1031,6 @@ pub fn paint_texture_stroke(
                 let dy = py as f32 + 0.5 - cy;
                 for px in x0..=x1 {
                     let dx = px as f32 + 0.5 - cx;
-                    // Inverse rotate + scale into tip coordinates
                     let tx = (dx * cos_r + dy * sin_r) * inv_scale + tip_cx;
                     let ty = (-dx * sin_r + dy * cos_r) * inv_scale + tip_cy;
                     if tx < 0.0 || ty < 0.0 || tx > tip_w || ty > tip_h {

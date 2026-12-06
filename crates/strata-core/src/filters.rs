@@ -1,4 +1,5 @@
-//! Geometric transforms, non-destructive color grading (`levels`, `curves`, `color_balance`, `vignette`, `grain`), Gaussian blur, shadows & masks.
+//! Geometric transforms, GIMP-parity color grading (`levels`, `curves`, `color_balance`, `hsl`, `vignette`, `grain`),
+//! Gaussian blur, shadows & masks.
 
 use crate::color::{BlendMode, PremulRgba};
 use crate::tile::TileSurface;
@@ -105,56 +106,163 @@ pub fn rotate_surface(src: &TileSurface, angle_deg: f32) -> TileSurface {
     out
 }
 
-/// Apply input levels (`black` in 0..255, `gamma` > 0, `white` in 0..255).
+/// Exact `gimp_operation_levels_map` (`app/operations/gimpoperationlevels.c` lines 76 & 95–127):
+/// Defaults to perceptual sRGB (`GIMP_TRC_NON_LINEAR`) with input & output black/white endpoints.
 pub fn apply_levels(src: &TileSurface, black: f32, gamma: f32, white: f32) -> TileSurface {
-    let b = (black / 255.0).clamp(0.0, 0.98);
-    let w = (white / 255.0).clamp(b + 0.01, 1.0);
-    let inv_span = 1.0 / (w - b);
-    let inv_gamma = 1.0 / gamma.max(0.05);
-    map_straight_rgb(src, |[r, g, bl]| {
-        [
-            ((r - b) * inv_span).clamp(0.0, 1.0).powf(inv_gamma),
-            ((g - b) * inv_span).clamp(0.0, 1.0).powf(inv_gamma),
-            ((bl - b) * inv_span).clamp(0.0, 1.0).powf(inv_gamma),
-        ]
-    })
+    apply_levels_full(src, black, gamma, white, 0.0, 255.0)
 }
 
-/// Apply piecewise monotone cubic / linear tone curve (`[(in_0_255, out_0_255), ...]`).
+pub fn apply_levels_full(
+    src: &TileSurface,
+    low_in_255: f32,
+    gamma: f32,
+    high_in_255: f32,
+    low_out_255: f32,
+    high_out_255: f32,
+) -> TileSurface {
+    let low_in = (low_in_255 / 255.0).clamp(0.0, 1.0);
+    let high_in = (high_in_255 / 255.0).clamp(0.0, 1.0);
+    let low_out = (low_out_255 / 255.0).clamp(0.0, 1.0);
+    let high_out = (high_out_255 / 255.0).clamp(0.0, 1.0);
+    let inv_gamma = 1.0 / gamma.max(0.01);
+
+    let map_v = |mut v: f32| -> f32 {
+        if (high_in - low_in).abs() > 1e-6 {
+            v = (v - low_in) / (high_in - low_in);
+        } else {
+            v -= low_in;
+        }
+        v = v.clamp(0.0, 1.0);
+        if (inv_gamma - 1.0).abs() > 1e-6 && v > 0.0 {
+            v = v.powf(inv_gamma);
+        }
+        if high_out >= low_out {
+            v = v * (high_out - low_out) + low_out;
+        } else {
+            v = low_out - v * (low_out - high_out);
+        }
+        v.clamp(0.0, 1.0)
+    };
+
+    map_perceptual_srgb(src, |[r, g, b]| [map_v(r), map_v(g), map_v(b)])
+}
+
+/// Exact `gimp_curve_calculate` + `gimp_curve_plot` (`app/core/gimpcurve.c` lines 1130–1315):
+/// Evaluates a 1024-sample cubic Bézier spline in perceptual sRGB (`R'G'B'`) using GIMP's exact
+/// 4-point neighbor chord-parallel tangent formulas!
 pub fn apply_curves(src: &TileSurface, points: &[(f32, f32)]) -> TileSurface {
-    let mut pts: Vec<(f32, f32)> = points
+    const N_SAMPLES: usize = 1024;
+    let mut pts: Vec<(f64, f64)> = points
         .iter()
-        .map(|&(x, y)| ((x / 255.0).clamp(0.0, 1.0), (y / 255.0).clamp(0.0, 1.0)))
+        .map(|&(x, y)| ((f64::from(x) / 255.0).clamp(0.0, 1.0), (f64::from(y) / 255.0).clamp(0.0, 1.0)))
         .collect();
-    if pts.len() < 2 {
+    if pts.is_empty() {
         return src.clone();
     }
     pts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let eval_lut = |v: f32| -> f32 {
-        if v <= pts[0].0 {
-            return pts[0].1;
+
+    let mut lut = vec![0.0_f32; N_SAMPLES];
+    let scale = (N_SAMPLES - 1) as f64;
+
+    // Boundary flat extensions before first control point & after last control point (`gimpcurve.c` lines 1152–1162)
+    let first_idx = (pts[0].0 * scale).round() as usize;
+    for item in lut.iter_mut().take(first_idx.min(N_SAMPLES)) {
+        *item = pts[0].1 as f32;
+    }
+    let last_pt = pts[pts.len() - 1];
+    let last_idx = (last_pt.0 * scale).round() as usize;
+    for item in lut.iter_mut().skip(last_idx.min(N_SAMPLES)) {
+        *item = last_pt.1 as f32;
+    }
+
+    // Plot each interior span `[p2, p3]` with neighbor context `(p1, p4)` (`gimp_curve_plot`)
+    for i in 0..pts.len().saturating_sub(1) {
+        let p1 = i.saturating_sub(1);
+        let p2 = i;
+        let p3 = i + 1;
+        let p4 = (i + 2).min(pts.len() - 1);
+
+        let (x0, y0) = pts[p2];
+        let (x3, y3) = pts[p3];
+        let dx = x3 - x0;
+        let dy = y3 - y0;
+        if dx <= 1e-6 {
+            let idx = (x0 * scale).round() as usize;
+            if idx < N_SAMPLES {
+                lut[idx] = y3 as f32;
+            }
+            continue;
         }
-        let last = pts[pts.len() - 1];
-        if v >= last.0 {
-            return last.1;
-        }
-        for w in pts.windows(2) {
-            if v >= w[0].0 && v <= w[1].0 {
-                let span = (w[1].0 - w[0].0).max(1e-5);
-                let t = (v - w[0].0) / span;
-                let st = t * t * (3.0 - 2.0 * t);
-                let lin = w[0].1 + (w[1].1 - w[0].1) * t;
-                let sm = w[0].1 + (w[1].1 - w[0].1) * st;
-                return (0.65 * lin + 0.35 * sm).clamp(0.0, 1.0);
+
+        let (y1, y2) = if p1 == p2 && p3 == p4 {
+            (y0 + dy / 3.0, y0 + dy * 2.0 / 3.0)
+        } else if p1 == p2 && p3 != p4 {
+            let slope = (pts[p4].1 - y0) / (pts[p4].0 - x0).max(1e-6);
+            let y2_v = y3 - slope * dx / 3.0;
+            let y1_v = y0 + (y2_v - y0) / 2.0;
+            (y1_v, y2_v)
+        } else if p1 != p2 && p3 == p4 {
+            let slope = (y3 - pts[p1].1) / (x3 - pts[p1].0).max(1e-6);
+            let y1_v = y0 + slope * dx / 3.0;
+            let y2_v = y3 + (y1_v - y3) / 2.0;
+            (y1_v, y2_v)
+        } else {
+            let s_left = (y3 - pts[p1].1) / (x3 - pts[p1].0).max(1e-6);
+            let s_right = (pts[p4].1 - y0) / (pts[p4].0 - x0).max(1e-6);
+            (y0 + s_left * dx / 3.0, y3 - s_right * dx / 3.0)
+        };
+
+        let steps = (dx * scale).round() as usize;
+        let base_idx = (x0 * scale).round() as usize;
+        for step in 0..=steps {
+            let t = (step as f64) / (dx * scale);
+            let u = 1.0 - t;
+            let y = y0 * u * u * u + 3.0 * y1 * u * u * t + 3.0 * y2 * u * t * t + y3 * t * t * t;
+            let idx = base_idx + step;
+            if idx < N_SAMPLES {
+                lut[idx] = y.clamp(0.0, 1.0) as f32;
             }
         }
-        v
+    }
+    for &(x, y) in &pts {
+        let idx = (x * scale).round() as usize;
+        if idx < N_SAMPLES {
+            lut[idx] = y as f32;
+        }
+    }
+
+    let eval_lut = |v: f32| -> f32 {
+        let pos = (v.clamp(0.0, 1.0) * (N_SAMPLES - 1) as f32).clamp(0.0, (N_SAMPLES - 1) as f32);
+        let i0 = pos.floor() as usize;
+        let i1 = (i0 + 1).min(N_SAMPLES - 1);
+        let f = pos - i0 as f32;
+        lut[i0] * (1.0 - f) + lut[i1] * f
     };
-    map_straight_rgb(src, |[r, g, b]| [eval_lut(r), eval_lut(g), eval_lut(b)])
+
+    map_perceptual_srgb(src, |[r, g, b]| [eval_lut(r), eval_lut(g), eval_lut(b)])
 }
 
-/// 3-Zone Color Balance (`shadows`, `midtones`, `highlights` Cyan-Red, Magenta-Green, Yellow-Blue in `-1.0..1.0`)
-/// with perceptual luminance preservation matching GIMP's `gimpoperationcolorbalance.c`.
+/// Exact `gimp_operation_color_balance_map` + `gimp_operation_color_balance_process`
+/// (`app/operations/gimpoperationcolorbalance.c` lines 95–238):
+/// - Operates in perceptual sRGB (`R'G'B'`) with HSL lightness `L = (max + min) / 2`
+/// - Complementary masks (`a = 0.25, b = 0.333, scale = 0.7`) whose sum equals `0.7` across `[0, 1]`
+/// - `preserve_lum = true` restores exact original sRGB HSL lightness `L`!
+#[inline]
+fn gimp_color_balance_map_ch(value: f32, lightness: f32, shadows: f32, midtones: f32, highlights: f32) -> f32 {
+    const A: f32 = 0.25;
+    const B: f32 = 0.333;
+    const SCALE: f32 = 0.7;
+
+    let sh = shadows * (((lightness - B) / -A + 0.5).clamp(0.0, 1.0) * SCALE);
+    let mid = midtones
+        * (((lightness - B) / A + 0.5).clamp(0.0, 1.0)
+            * ((lightness + B - 1.0) / -A + 0.5).clamp(0.0, 1.0)
+            * SCALE);
+    let hi = highlights * (((lightness + B - 1.0) / A + 0.5).clamp(0.0, 1.0) * SCALE);
+
+    (value + sh + mid + hi).clamp(0.0, 1.0)
+}
+
 pub fn apply_color_balance(
     src: &TileSurface,
     shadows: [f32; 3],
@@ -162,27 +270,18 @@ pub fn apply_color_balance(
     highlights: [f32; 3],
     preserve_lum: bool,
 ) -> TileSurface {
-    map_straight_rgb(src, |[r, g, b]| {
-        let lum_in = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let p_lum = lum_in.sqrt();
-        let w_s = (1.0 - p_lum * 1.6).clamp(0.0, 1.0);
-        let w_h = ((p_lum - 0.38) * 1.6).clamp(0.0, 1.0);
-        let w_m = (1.0 - (p_lum - 0.5).abs() * 1.8).clamp(0.0, 1.0);
-
-        let mut nr = (r + 0.28 * (shadows[0] * w_s + midtones[0] * w_m + highlights[0] * w_h)).clamp(0.0, 1.0);
-        let mut ng = (g + 0.28 * (shadows[1] * w_s + midtones[1] * w_m + highlights[1] * w_h)).clamp(0.0, 1.0);
-        let mut nb = (b + 0.28 * (shadows[2] * w_s + midtones[2] * w_m + highlights[2] * w_h)).clamp(0.0, 1.0);
+    map_perceptual_srgb(src, |[r, g, b]| {
+        let [_, _, l_orig] = rgb_to_hsl([r, g, b]);
+        let nr = gimp_color_balance_map_ch(r, l_orig, shadows[0], midtones[0], highlights[0]);
+        let ng = gimp_color_balance_map_ch(g, l_orig, shadows[1], midtones[1], highlights[1]);
+        let nb = gimp_color_balance_map_ch(b, l_orig, shadows[2], midtones[2], highlights[2]);
 
         if preserve_lum {
-            let lum_out = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
-            if lum_out > 1e-5 {
-                let scale = lum_in / lum_out;
-                nr = (nr * scale).clamp(0.0, 1.0);
-                ng = (ng * scale).clamp(0.0, 1.0);
-                nb = (nb * scale).clamp(0.0, 1.0);
-            }
+            let [h2, s2, _] = rgb_to_hsl([nr, ng, nb]);
+            hsl_to_rgb(h2, s2, l_orig)
+        } else {
+            [nr, ng, nb]
         }
-        [nr, ng, nb]
     })
 }
 
@@ -227,7 +326,6 @@ pub fn apply_film_grain(src: &TileSurface, amount: f32, seed: u64) -> TileSurfac
             if px.0[3] <= 1e-6 {
                 continue;
             }
-            // Fast 2D integer hash -> [-1, 1]
             let mut h = seed
                 ^ ((x as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
                 ^ ((y as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -255,42 +353,35 @@ pub fn apply_film_grain(src: &TileSurface, amount: f32, seed: u64) -> TileSurfac
     out
 }
 
-/// Apply HSL shift (`hue_deg` in -180..180, `sat_delta` in -1..1, `light_delta` in -1..1).
+/// Exact `gimp_operation_hue_saturation_process` (`app/operations/gimpoperationhuesaturation.c` lines 135–176):
+/// - Operates in sRGB HSL (`babl_format("HSLA float")`)
+/// - Multiplicative saturation `s' = clamp(s * (1 + sat_delta), 0, 1)`
+/// - Piecewise proportional lightness: `v < 0 => l * (1 + v)`, `v >= 0 => l + v * (1 - l)`.
 pub fn apply_hsl(src: &TileSurface, hue_deg: f32, sat_delta: f32, light_delta: f32) -> TileSurface {
-    let dh = hue_deg.rem_euclid(360.0) / 360.0;
-    map_straight_rgb(src, |[r, g, b]| {
-        let max_c = r.max(g).max(b);
-        let min_c = r.min(g).min(b);
-        let mut l = (max_c + min_c) * 0.5;
-        let d = max_c - min_c;
-        let (mut h, mut s) = if d <= 1e-6 {
-            (0.0, 0.0)
+    let dh = hue_deg / 360.0;
+    let vs = sat_delta.clamp(-1.0, 1.0);
+    let vl = light_delta.clamp(-1.0, 1.0);
+    map_perceptual_srgb(src, |rgb| {
+        let [mut h, mut s, mut l] = rgb_to_hsl(rgb);
+        if s <= 1e-6 {
+            l = if vl < 0.0 { l * (1.0 + vl) } else { l + vl * (1.0 - l) };
+            return [l.clamp(0.0, 1.0); 3];
+        }
+        h = (h + dh).rem_euclid(1.0);
+        s = (s * (1.0 + vs)).clamp(0.0, 1.0);
+        l = if vl < 0.0 {
+            l * (1.0 + vl)
         } else {
-            let s0 = if l > 0.5 {
-                d / (2.0 - max_c - min_c).max(1e-5)
-            } else {
-                d / (max_c + min_c).max(1e-5)
-            };
-            let h0 = if (max_c - r).abs() < 1e-6 {
-                ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
-            } else if (max_c - g).abs() < 1e-6 {
-                ((b - r) / d + 2.0) / 6.0
-            } else {
-                ((r - g) / d + 4.0) / 6.0
-            };
-            (h0, s0)
+            l + vl * (1.0 - l)
         };
-        h = (h + dh).fract();
-        s = (s + sat_delta).clamp(0.0, 1.0);
-        l = (l + light_delta).clamp(0.0, 1.0);
-        hsl_to_rgb(h, s, l)
+        hsl_to_rgb(h, s, l.clamp(0.0, 1.0))
     })
 }
 
 /// Apply warm/cool color temperature shift (`shift` in -100..100).
 pub fn apply_temperature(src: &TileSurface, shift: f32) -> TileSurface {
     let k = (shift / 100.0).clamp(-1.0, 1.0) * 0.18;
-    map_straight_rgb(src, |[r, g, b]| {
+    map_perceptual_srgb(src, |[r, g, b]| {
         [
             (r + k).clamp(0.0, 1.0),
             (g + k * 0.15).clamp(0.0, 1.0),
@@ -299,6 +390,31 @@ pub fn apply_temperature(src: &TileSurface, shift: f32) -> TileSurface {
     })
 }
 
+#[inline]
+fn rgb_to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
+    let max_c = r.max(g).max(b);
+    let min_c = r.min(g).min(b);
+    let l = (max_c + min_c) * 0.5;
+    let d = max_c - min_c;
+    if d <= 1e-6 {
+        return [0.0, 0.0, l];
+    }
+    let s = if l > 0.5 {
+        d / (2.0 - max_c - min_c).max(1e-6)
+    } else {
+        d / (max_c + min_c).max(1e-6)
+    };
+    let h = if (max_c - r).abs() < 1e-6 {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
+    } else if (max_c - g).abs() < 1e-6 {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    [h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0)]
+}
+
+#[inline]
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     if s <= 1e-6 {
         return [l, l, l];
@@ -325,7 +441,7 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     [hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0)]
 }
 
-fn map_straight_rgb<F: Fn([f32; 3]) -> [f32; 3]>(src: &TileSurface, f: F) -> TileSurface {
+fn map_perceptual_srgb<F: Fn([f32; 3]) -> [f32; 3]>(src: &TileSurface, f: F) -> TileSurface {
     let mut out = TileSurface::new(src.width, src.height);
     for ty in 0..src.tiles_y {
         for tx in 0..src.tiles_x {
@@ -339,9 +455,9 @@ fn map_straight_rgb<F: Fn([f32; 3]) -> [f32; 3]>(src: &TileSurface, f: F) -> Til
                     if px.0[3] <= 1e-6 {
                         continue;
                     }
-                    let [r, g, b, a] = px.to_straight_linear();
+                    let [r, g, b, a] = px.to_perceptual_srgba();
                     let [nr, ng, nb] = f([r, g, b]);
-                    out.set(bx + lx, by + ly, PremulRgba::from_straight_linear(nr, ng, nb, a));
+                    out.set(bx + lx, by + ly, PremulRgba::from_perceptual_srgba(nr, ng, nb, a));
                 }
             }
         }

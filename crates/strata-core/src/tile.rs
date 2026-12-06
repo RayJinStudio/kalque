@@ -153,17 +153,19 @@ impl TileSurface {
         tile.pixels[(uy & (TILE_SIZE - 1)) * TILE_SIZE + (ux & (TILE_SIZE - 1))] = px;
     }
 
+    /// Paint-context pixel blend (`paint_composite_mode = GIMP_LAYER_COMPOSITE_UNION`).
     #[inline]
     pub fn blend_pixel(&mut self, x: i32, y: i32, src: PremulRgba, mode: BlendMode) {
         if src.0[3] <= 1e-6 || x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
         let dst = self.get(x, y);
-        let out = mode.composite(src, dst);
+        let out = mode.composite_paint(src, dst);
         self.set(x, y, out);
     }
 
-    /// Blit `other` onto `self` at offset `(ox, oy)` using `mode` and `opacity`.
+    /// Layer-context blit (`composite_mode` in `gimp-layer-modes.c`: `Normal` uses `UNION`,
+    /// non-Normal blend modes use `CLIP_TO_BACKDROP`).
     pub fn composite_from(&mut self, other: &Self, ox: i32, oy: i32, mode: BlendMode, opacity: f32) {
         let op = opacity.clamp(0.0, 1.0);
         if op <= 1e-6 {
@@ -185,7 +187,10 @@ impl TileSurface {
                 }
                 let src = other.get(sx, sy).scale_alpha(op);
                 if src.0[3] > 1e-6 {
-                    self.blend_pixel(sx + ox, sy + oy, src, mode);
+                    let dx = sx + ox;
+                    let dy = sy + oy;
+                    let dst = self.get(dx, dy);
+                    self.set(dx, dy, mode.composite_layer(src, dst));
                 }
             }
         }

@@ -56,7 +56,7 @@ const sendRpc = (obj) =>
   });
 
 const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-assert.equal(initResp.result.serverInfo.version, "0.4.0");
+assert.equal(initResp.result.serverInfo.version, "0.4.1");
 
 const outWebpPath = new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url).pathname;
 const evalResp = await sendRpc({
