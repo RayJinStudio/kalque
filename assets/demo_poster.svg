@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#090d16"/>
+  <rect x="48" y="48" width="1104" height="534" fill="none" stroke="#38bdf8" stroke-opacity="0.35" stroke-dasharray="6 4"/>
+  <g id="backdrop">
+    <rect x="0" y="0" width="1200" height="630" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+  </g>
+  <g id="product_disc">
+    <rect x="681" y="88" width="490" height="490" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+  </g>
+  <g id="badge">
+    <rect x="48" y="76" width="224" height="27" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+  </g>
+  <g id="title">
+    <rect x="48" y="129" width="275" height="102" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+    <text x="48" y="183" font-size="54" fill="#f8fafc">无头图层合成，</text>
+  </g>
+  <g id="subtitle">
+    <rect x="48" y="251" width="446" height="15" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+    <text x="48" y="272" font-size="21" fill="#f8fafc">64x64 写时复制瓦片 · 干湿双模涂抹 · 泊松无缝修复 · 4 工具 MCP</text>
+  </g>
+  <g id="metrics">
+    <rect x="48" y="298" width="258" height="30" fill="none" stroke="#fbbf24" stroke-opacity="0.6"/>
+  </g>
+</svg>

@@ -1,0 +1,13 @@
+[package]
+name = "strata-lang"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-dependency Strata-Pipe parser, evaluator, progressive spec & GBNF grammar"
+
+[dependencies]
+strata-core = { path = "../strata-core" }
+
+[lints]
+workspace = true

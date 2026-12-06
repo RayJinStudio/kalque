@@ -1,0 +1,1824 @@
+//! `strata-lang` v0.2: Zero-dep `Strata-Pipe` parser & evaluator with `def` macros, `[... for i in ...]` comprehensions, indexing, Layer Groups, and `clip_to`.
+
+use strata_core::filters::{
+    apply_curves, apply_drop_shadow, apply_hsl, apply_levels, apply_mask, apply_outer_stroke,
+    apply_temperature, crop_surface, fit_surface, flip_surface, gaussian_blur, resize_bilinear,
+    rotate_surface, unsharp_mask,
+};
+use strata_core::paint::{
+    extract_alpha_contours, paint_clone, paint_convolve_or_erase, paint_dodge_burn,
+    paint_heal_line, paint_heal_spot, paint_smudge, paint_stroke, sample_arc, sample_catmull_rom,
+    sample_cubic_bezier, BrushSpec, PaintTelemetry, SymmetryMode,
+};
+use strata_core::shapes::{load_image_file, render_ellipse, render_gradient, render_rounded_rect};
+use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
+use strata_core::{
+    audit_scene, BlendMode, CanvasScene, Layer, LayerKind, PremulRgba, SceneLintReport, Srgb8,
+    TileSurface,
+};
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
+
+/// Concise ~490-token reference embedded directly into `eval` MCP tool description.
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.2 (top-left origin, linear-premul RGBA, px default; scalars, macros & layers persist):
+canvas(w, h, bg="#0b1020", safe=48) | name = expr | op (multi-line |; _tmp hidden helper; del("name")).
+Macros & Loops: def f(a, b=1) = expr | [expr for i in range(n)] | [expr for x in list] | list[i] | "a" + str(i)
+Sources & Groups:
+open("img.png|jpg|jpeg") layer(w,h,fill="#rrggbbaa") rect(w,h,radius=0,fill="#fff",stroke=,sw=0) ellipse(rx,ry,fill="#fff")
+gradient("linear"|"radial",w=,h=,from=(x,y),to=(x,y),stops=[(0,"#hex"),(1,"#hex")])
+text("str",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.25,align="left"|"center"|"right")
+badge_pill("str",bg="#38bdf822",fg="#38bdf8",stroke="#38bdf8",size=18,pad=(16,8))
+group([l1, l2, ...], isolated=false)
+Layout, Clipping & Transform (|):
+fit(w,h,mode="cover"|"contain") resize(w=,h=) crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy)
+place(at=anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"left_third"),dx=0,dy=0)
+below(ref,gap=16,align="left") above(ref,gap=16,align="left") beside(ref,gap=16,align="top") inside(ref,pad=20,align="left")
+clip_to(base_layer) opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"hard_light"|"dodge"|"burn"|"diff"|"lch_color") mask(m,invert=false,feather=0)
+Filters & Paint (|):
+levels(black=0,gamma=1.0,white=255) curves([(0,0),(128,128),(255,255)]) hsl(h=0,s=0,l=0) temp(k=0) blur(r) sharpen(amt,r=1.0) shadow(blur=24,dx=0,dy=12,color="#00000088") stroke_out(w,color="#fff")
+brush(r=16,hard=0.5,spacing=0.1,aspect=1.0,angle=0,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc((cx,cy),r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
+stroke(path,brush=,color="#fff",blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0.0,color=,merged=false,taper=(0,0),sym="none")
+heal(at=(x,y),from=(sx,sy),r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=(dx,dy),brush=) dodge(path,r=20,range="highlights",exp=0.3) burn(path,r=20,range="shadows",exp=0.3) convolve(path,mode="blur"|"sharpen",r=12,amt=0.5) erase(path,r=16,hard=0.5,amt=1.0)
+Topics (inspect): blend color text mask group paint psd"##;
+
+pub fn op_usage_hint(name: &str) -> Option<&'static str> {
+    match name {
+        "canvas" => Some("canvas(w, h, bg=\"#0b1020\", safe=48)"),
+        "group" => Some("group([layer1, layer2, ...], isolated=false)"),
+        "clip_to" => Some("layer | clip_to(base_layer)  # non-destructively clips alpha to base_layer"),
+        "move" => Some("layer | move(dx, dy)"),
+        "place" => Some("place(at=anchor(\"top_left_safe\"|\"right_safe\"|\"center\"), dx=0, dy=0) or place(x, y)"),
+        "below" | "above" | "beside" => Some("below(ref_layer, gap=16, align=\"left\"|\"center\"|\"right\")"),
+        "smudge" => Some("smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=\"#hex\", merged=false, taper=(0.1,0.3))"),
+        "stroke" => Some("stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"mandala:8\")"),
+        "heal" => Some("heal(at=(x, y), from=(src_x, src_y), r=16)"),
+        "along_alpha" => Some("along_alpha(side=\"all\"|\"top_left\"|\"top\"|\"bottom\"|\"left\"|\"right\", offset=-2)"),
+        _ => None,
+    }
+}
+
+pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
+    match topic.trim().to_ascii_lowercase().as_str() {
+        "blend" => Ok("Blend topic: 16 linear-premul modes: normal, multiply, screen, overlay, soft_light, hard_light, dodge, burn, add, subtract, diff, darken, lighten, lch_hue, lch_chroma, lch_color."),
+        "color" => Ok("Color topic: levels(black=0..255, gamma=0.1..5.0, white=0..255) | curves([(in,out),...]) | hsl(h=-180..180, s=-1..1, l=-1..1) | temp(k=-100..100)."),
+        "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\"). String concat: \"#\" + str(i)."),
+        "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
+        "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
+        "paint" => Ok("Paint & Smudge topic:\n- Brush: brush(r=16, hard=0.5, spacing=0.1, aspect=1.0, angle=0, jitter=0.0, seed=1)\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
+        "psd" => Ok("PSD & Formats topic:\n- Inputs: `open(\"file.png\")`, `open(\"file.jpg\")` / `.jpeg` (RGB24, Grayscale, CMYK32).\n- Exports: `.png`, `.jpg`/`.jpeg` (configurable quality 1..100), `.svg`, and Adobe Photoshop v1 `.psd` (`8BPS` with layer names, bounds, blend keys, and clipping flags)."),
+        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, text, mask, group, paint, psd")),
+    }
+}
+
+// ============================================================================
+// Lexer & AST
+// ============================================================================
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok {
+    Ident(String),
+    Num(f64),
+    Str(String),
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Comma,
+    Eq,
+    Pipe,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Newline,
+    Eof,
+}
+
+struct Lexer {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl Lexer {
+    fn new(src: &str) -> Self {
+        Self {
+            chars: src.chars().collect(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+
+    fn next_ch(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+
+    fn tokenize(&mut self) -> Result<Vec<Tok>, String> {
+        let mut out = Vec::new();
+        while let Some(c) = self.peek() {
+            match c {
+                ' ' | '\t' | '\r' => self.pos += 1,
+                '#' => {
+                    while let Some(nc) = self.peek() {
+                        if nc == '\n' {
+                            break;
+                        }
+                        self.pos += 1;
+                    }
+                }
+                '\n' | ';' => {
+                    self.pos += 1;
+                    if !matches!(out.last(), Some(Tok::Newline) | None) {
+                        out.push(Tok::Newline);
+                    }
+                }
+                '(' => {
+                    self.pos += 1;
+                    out.push(Tok::LParen);
+                }
+                ')' => {
+                    self.pos += 1;
+                    out.push(Tok::RParen);
+                }
+                '[' => {
+                    self.pos += 1;
+                    out.push(Tok::LBracket);
+                }
+                ']' => {
+                    self.pos += 1;
+                    out.push(Tok::RBracket);
+                }
+                ',' => {
+                    self.pos += 1;
+                    out.push(Tok::Comma);
+                }
+                '=' => {
+                    self.pos += 1;
+                    out.push(Tok::Eq);
+                }
+                '|' => {
+                    self.pos += 1;
+                    out.push(Tok::Pipe);
+                }
+                '+' => {
+                    self.pos += 1;
+                    out.push(Tok::Plus);
+                }
+                '-' => {
+                    self.pos += 1;
+                    out.push(Tok::Minus);
+                }
+                '*' => {
+                    self.pos += 1;
+                    out.push(Tok::Star);
+                }
+                '/' => {
+                    self.pos += 1;
+                    out.push(Tok::Slash);
+                }
+                '"' | '\'' => {
+                    let quote = self.next_ch().unwrap_or('"');
+                    let mut s = String::new();
+                    let mut closed = false;
+                    while let Some(nc) = self.next_ch() {
+                        if nc == quote {
+                            closed = true;
+                            break;
+                        }
+                        if nc == '\\' {
+                            if let Some(esc) = self.next_ch() {
+                                match esc {
+                                    'n' => s.push('\n'),
+                                    't' => s.push('\t'),
+                                    '\\' => s.push('\\'),
+                                    '"' => s.push('"'),
+                                    '\'' => s.push('\''),
+                                    other => s.push(other),
+                                }
+                            }
+                        } else {
+                            s.push(nc);
+                        }
+                    }
+                    if !closed {
+                        return Err("Unterminated string literal".to_string());
+                    }
+                    out.push(Tok::Str(s));
+                }
+                d if d.is_ascii_digit() || (d == '.' && self.chars.get(self.pos + 1).is_some_and(|x| x.is_ascii_digit())) => {
+                    let mut num_s = String::new();
+                    while let Some(nc) = self.peek() {
+                        if nc.is_ascii_digit() || nc == '.' || nc == 'e' || nc == 'E' {
+                            num_s.push(nc);
+                            self.pos += 1;
+                            if (nc == 'e' || nc == 'E') && matches!(self.peek(), Some('+') | Some('-')) {
+                                if let Some(sign) = self.next_ch() {
+                                    num_s.push(sign);
+                                }
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    let val: f64 = num_s
+                        .parse()
+                        .map_err(|_| format!("Invalid number literal '{num_s}'"))?;
+                    out.push(Tok::Num(val));
+                }
+                a if a.is_ascii_alphabetic() || a == '_' => {
+                    let mut id = String::new();
+                    while let Some(nc) = self.peek() {
+                        if nc.is_ascii_alphanumeric() || nc == '_' {
+                            id.push(nc);
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    out.push(Tok::Ident(id));
+                }
+                other => return Err(format!("Unexpected character '{other}'")),
+            }
+        }
+        out.push(Tok::Eof);
+        Ok(out)
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Expr {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Ident(String),
+    Tuple(Vec<Expr>),
+    List(Vec<Expr>),
+    ListComp {
+        body: Box<Expr>,
+        var: String,
+        iter_expr: Box<Expr>,
+    },
+    Index {
+        target: Box<Expr>,
+        index: Box<Expr>,
+    },
+    Binary(char, Box<Expr>, Box<Expr>),
+    Neg(Box<Expr>),
+    Call {
+        name: String,
+        args: Vec<CallArg>,
+    },
+    Pipe {
+        base: Box<Expr>,
+        ops: Vec<(String, Vec<CallArg>)>,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct CallArg {
+    key: Option<String>,
+    val: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserMacro {
+    params: Vec<(String, Option<Expr>)>,
+    body: Expr,
+}
+
+#[derive(Debug, Clone)]
+enum Stmt {
+    DefMacro {
+        name: String,
+        params: Vec<(String, Option<Expr>)>,
+        body: Expr,
+    },
+    Assign(String, Expr),
+    Expr(Expr),
+}
+
+struct Parser {
+    toks: Vec<Tok>,
+    pos: usize,
+    paren_depth: usize,
+}
+
+impl Parser {
+    fn new(toks: Vec<Tok>) -> Self {
+        Self {
+            toks,
+            pos: 0,
+            paren_depth: 0,
+        }
+    }
+
+    fn peek(&self) -> &Tok {
+        self.toks.get(self.pos).unwrap_or(&Tok::Eof)
+    }
+
+    fn skip_newlines(&mut self) {
+        while matches!(self.peek(), Tok::Newline) {
+            self.pos += 1;
+        }
+    }
+
+    fn next_tok(&mut self) -> Tok {
+        let t = self.peek().clone();
+        if self.pos < self.toks.len() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn parse_program(&mut self) -> Result<Vec<Stmt>, String> {
+        let mut stmts = Vec::new();
+        self.skip_newlines();
+        while !matches!(self.peek(), Tok::Eof) {
+            if let Tok::Ident(kw) = self.peek().clone() {
+                if kw == "def" {
+                    self.pos += 1;
+                    stmts.push(self.parse_def_macro()?);
+                    self.skip_newlines();
+                    continue;
+                }
+                if self.toks.get(self.pos + 1) == Some(&Tok::Eq) {
+                    self.pos += 2;
+                    self.skip_newlines();
+                    let expr = self.parse_pipe()?;
+                    stmts.push(Stmt::Assign(kw, expr));
+                    self.skip_newlines();
+                    continue;
+                }
+            }
+            let expr = self.parse_pipe()?;
+            stmts.push(Stmt::Expr(expr));
+            self.skip_newlines();
+        }
+        Ok(stmts)
+    }
+
+    fn parse_def_macro(&mut self) -> Result<Stmt, String> {
+        let name = match self.next_tok() {
+            Tok::Ident(s) => s,
+            other => return Err(format!("Expected macro name after 'def', got {other:?}")),
+        };
+        if !matches!(self.next_tok(), Tok::LParen) {
+            return Err(format!("Expected '(' after 'def {name}'"));
+        }
+        self.paren_depth += 1;
+        self.skip_newlines();
+        let mut params = Vec::new();
+        while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
+            let pname = match self.next_tok() {
+                Tok::Ident(s) => s,
+                other => return Err(format!("Expected parameter name in 'def {name}', got {other:?}")),
+            };
+            self.skip_newlines();
+            let default_expr = if matches!(self.peek(), Tok::Eq) {
+                self.pos += 1;
+                self.skip_newlines();
+                Some(self.parse_pipe()?)
+            } else {
+                None
+            };
+            params.push((pname, default_expr));
+            self.skip_newlines();
+            if matches!(self.peek(), Tok::Comma) {
+                self.pos += 1;
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        if !matches!(self.next_tok(), Tok::RParen) {
+            return Err(format!("Expected ')' closing parameter list of 'def {name}'"));
+        }
+        self.paren_depth -= 1;
+        self.skip_newlines();
+        if !matches!(self.next_tok(), Tok::Eq) {
+            return Err(format!("Expected '=' after 'def {name}(...)'"));
+        }
+        self.skip_newlines();
+        let body = self.parse_pipe()?;
+        Ok(Stmt::DefMacro { name, params, body })
+    }
+
+    fn parse_pipe(&mut self) -> Result<Expr, String> {
+        let base = self.parse_add()?;
+        let mut ops = Vec::new();
+        loop {
+            let mut look = self.pos;
+            while matches!(self.toks.get(look), Some(Tok::Newline)) {
+                look += 1;
+            }
+            if matches!(self.toks.get(look), Some(Tok::Pipe)) {
+                self.pos = look + 1;
+                self.skip_newlines();
+                let op_name = match self.next_tok() {
+                    Tok::Ident(s) => s,
+                    other => return Err(format!("Expected pipe operator name after '|', got {other:?}")),
+                };
+                let args = if matches!(self.peek(), Tok::LParen) {
+                    self.parse_arg_list()?
+                } else {
+                    Vec::new()
+                };
+                ops.push((op_name, args));
+            } else {
+                break;
+            }
+        }
+        if ops.is_empty() {
+            Ok(base)
+        } else {
+            Ok(Expr::Pipe {
+                base: Box::new(base),
+                ops,
+            })
+        }
+    }
+
+    fn parse_add(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_mul()?;
+        loop {
+            if self.paren_depth > 0 {
+                self.skip_newlines();
+            }
+            match self.peek() {
+                Tok::Plus => {
+                    self.pos += 1;
+                    self.skip_newlines();
+                    let r = self.parse_mul()?;
+                    left = Expr::Binary('+', Box::new(left), Box::new(r));
+                }
+                Tok::Minus => {
+                    self.pos += 1;
+                    self.skip_newlines();
+                    let r = self.parse_mul()?;
+                    left = Expr::Binary('-', Box::new(left), Box::new(r));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_mul(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_unary()?;
+        loop {
+            if self.paren_depth > 0 {
+                self.skip_newlines();
+            }
+            match self.peek() {
+                Tok::Star => {
+                    self.pos += 1;
+                    self.skip_newlines();
+                    let r = self.parse_unary()?;
+                    left = Expr::Binary('*', Box::new(left), Box::new(r));
+                }
+                Tok::Slash => {
+                    self.pos += 1;
+                    self.skip_newlines();
+                    let r = self.parse_unary()?;
+                    left = Expr::Binary('/', Box::new(left), Box::new(r));
+                }
+                _ => break,
+            }
+        }
+        Ok(left)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, String> {
+        if self.paren_depth > 0 {
+            self.skip_newlines();
+        }
+        match self.peek() {
+            Tok::Minus => {
+                self.pos += 1;
+                Ok(Expr::Neg(Box::new(self.parse_unary()?)))
+            }
+            Tok::Plus => {
+                self.pos += 1;
+                self.parse_unary()
+            }
+            _ => self.parse_postfix(),
+        }
+    }
+
+    fn parse_postfix(&mut self) -> Result<Expr, String> {
+        let mut expr = self.parse_atom()?;
+        while matches!(self.peek(), Tok::LBracket) {
+            self.pos += 1;
+            self.paren_depth += 1;
+            self.skip_newlines();
+            let idx = self.parse_pipe()?;
+            self.skip_newlines();
+            if !matches!(self.next_tok(), Tok::RBracket) {
+                return Err("Expected ']' closing index expression".to_string());
+            }
+            self.paren_depth -= 1;
+            expr = Expr::Index {
+                target: Box::new(expr),
+                index: Box::new(idx),
+            };
+        }
+        Ok(expr)
+    }
+
+    fn parse_atom(&mut self) -> Result<Expr, String> {
+        if self.paren_depth > 0 {
+            self.skip_newlines();
+        }
+        match self.next_tok() {
+            Tok::Num(n) => Ok(Expr::Num(n)),
+            Tok::Str(s) => Ok(Expr::Str(s)),
+            Tok::Ident(id) => {
+                if id == "true" {
+                    return Ok(Expr::Bool(true));
+                }
+                if id == "false" {
+                    return Ok(Expr::Bool(false));
+                }
+                if matches!(self.peek(), Tok::LParen) {
+                    let args = self.parse_arg_list()?;
+                    Ok(Expr::Call { name: id, args })
+                } else {
+                    Ok(Expr::Ident(id))
+                }
+            }
+            Tok::LParen => {
+                self.paren_depth += 1;
+                self.skip_newlines();
+                if matches!(self.peek(), Tok::RParen) {
+                    self.pos += 1;
+                    self.paren_depth -= 1;
+                    return Ok(Expr::Tuple(Vec::new()));
+                }
+                let first = self.parse_pipe()?;
+                self.skip_newlines();
+                if matches!(self.peek(), Tok::Comma) {
+                    let mut items = vec![first];
+                    while matches!(self.peek(), Tok::Comma) {
+                        self.pos += 1;
+                        self.skip_newlines();
+                        if matches!(self.peek(), Tok::RParen) {
+                            break;
+                        }
+                        items.push(self.parse_pipe()?);
+                        self.skip_newlines();
+                    }
+                    if !matches!(self.next_tok(), Tok::RParen) {
+                        return Err("Expected ')' closing tuple".to_string());
+                    }
+                    self.paren_depth -= 1;
+                    Ok(Expr::Tuple(items))
+                } else {
+                    if !matches!(self.next_tok(), Tok::RParen) {
+                        return Err("Expected ')' closing parenthesized expression".to_string());
+                    }
+                    self.paren_depth -= 1;
+                    Ok(first)
+                }
+            }
+            Tok::LBracket => {
+                self.paren_depth += 1;
+                self.skip_newlines();
+                if matches!(self.peek(), Tok::RBracket) {
+                    self.pos += 1;
+                    self.paren_depth -= 1;
+                    return Ok(Expr::List(Vec::new()));
+                }
+                let first = self.parse_pipe()?;
+                self.skip_newlines();
+
+                // Check for List Comprehension: `[body for var in iter_expr]`
+                if let Tok::Ident(kw) = self.peek().clone() {
+                    if kw == "for" {
+                        self.pos += 1;
+                        self.skip_newlines();
+                        let var = match self.next_tok() {
+                            Tok::Ident(v) => v,
+                            other => return Err(format!("Expected loop variable after 'for', got {other:?}")),
+                        };
+                        self.skip_newlines();
+                        match self.next_tok() {
+                            Tok::Ident(in_kw) if in_kw == "in" => {}
+                            other => return Err(format!("Expected 'in' after 'for {var}', got {other:?}")),
+                        }
+                        self.skip_newlines();
+                        let iter_expr = self.parse_pipe()?;
+                        self.skip_newlines();
+                        if !matches!(self.next_tok(), Tok::RBracket) {
+                            return Err("Expected ']' closing list comprehension".to_string());
+                        }
+                        self.paren_depth -= 1;
+                        return Ok(Expr::ListComp {
+                            body: Box::new(first),
+                            var,
+                            iter_expr: Box::new(iter_expr),
+                        });
+                    }
+                }
+
+                let mut items = vec![first];
+                while matches!(self.peek(), Tok::Comma) {
+                    self.pos += 1;
+                    self.skip_newlines();
+                    if matches!(self.peek(), Tok::RBracket) {
+                        break;
+                    }
+                    items.push(self.parse_pipe()?);
+                    self.skip_newlines();
+                }
+                if !matches!(self.next_tok(), Tok::RBracket) {
+                    return Err("Expected ']' closing list".to_string());
+                }
+                self.paren_depth -= 1;
+                Ok(Expr::List(items))
+            }
+            other => Err(format!("Unexpected token {other:?} in expression")),
+        }
+    }
+
+    fn parse_arg_list(&mut self) -> Result<Vec<CallArg>, String> {
+        if !matches!(self.next_tok(), Tok::LParen) {
+            return Err("Expected '('".to_string());
+        }
+        self.paren_depth += 1;
+        self.skip_newlines();
+        let mut args = Vec::new();
+        while !matches!(self.peek(), Tok::RParen | Tok::Eof) {
+            let mut key = None;
+            if let Tok::Ident(k) = self.peek().clone() {
+                if self.toks.get(self.pos + 1) == Some(&Tok::Eq) {
+                    self.pos += 2;
+                    self.skip_newlines();
+                    key = Some(k);
+                }
+            }
+            let val = self.parse_pipe()?;
+            args.push(CallArg { key, val });
+            self.skip_newlines();
+            if matches!(self.peek(), Tok::Comma) {
+                self.pos += 1;
+                self.skip_newlines();
+            } else {
+                break;
+            }
+        }
+        if !matches!(self.next_tok(), Tok::RParen) {
+            return Err("Expected ')' closing argument list".to_string());
+        }
+        self.paren_depth -= 1;
+        Ok(args)
+    }
+}
+
+// ============================================================================
+// Runtime Values & Evaluator
+// ============================================================================
+
+#[derive(Debug, Clone)]
+enum Val {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Tuple(Vec<Val>),
+    List(Vec<Val>),
+    Brush(BrushSpec),
+    Anchor(String),
+    PathSpec(PathVal),
+    LayerObj(Box<Layer>),
+    Unit,
+}
+
+#[derive(Debug, Clone)]
+enum PathVal {
+    Explicit(Vec<Vec<(f32, f32)>>),
+    AlongAlpha { side: String, offset: f32 },
+}
+
+impl PathVal {
+    fn resolve(&self, surf: &TileSurface) -> Vec<Vec<(f32, f32)>> {
+        match self {
+            Self::Explicit(c) => c.clone(),
+            Self::AlongAlpha { side, offset } => extract_alpha_contours(surf, side, *offset),
+        }
+    }
+}
+
+/// Persistent macro & session table across calls, plus local evaluation environment.
+pub struct EvalSession {
+    pub scene: CanvasScene,
+    pub macros: BTreeMap<String, UserMacro>,
+}
+
+impl Default for EvalSession {
+    fn default() -> Self {
+        Self {
+            scene: CanvasScene::new(),
+            macros: BTreeMap::new(),
+        }
+    }
+}
+
+struct EvalEnv<'a> {
+    scene: &'a mut CanvasScene,
+    macros: &'a mut BTreeMap<String, UserMacro>,
+    base_dir: PathBuf,
+    locals: BTreeMap<String, Val>,
+    call_depth: usize,
+}
+
+struct EvalArgs(Vec<(Option<String>, Val)>);
+
+impl EvalArgs {
+    fn get_pos_or_kw(&self, pos: usize, kw: &str) -> Option<&Val> {
+        for (k, v) in &self.0 {
+            if k.as_deref() == Some(kw) {
+                return Some(v);
+            }
+        }
+        let mut p_idx = 0;
+        for (k, v) in &self.0 {
+            if k.is_none() {
+                if p_idx == pos {
+                    return Some(v);
+                }
+                p_idx += 1;
+            }
+        }
+        None
+    }
+
+    fn kw_only(&self, kw: &str) -> Option<&Val> {
+        self.0
+            .iter()
+            .find(|(k, _)| k.as_deref() == Some(kw))
+            .map(|(_, v)| v)
+    }
+
+    fn num(&self, pos: usize, kw: &str, default: f64) -> Result<f64, String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Num(n)) => Ok(*n),
+            Some(other) => Err(format!("Argument '{kw}' expected number, got {other:?}")),
+            None => Ok(default),
+        }
+    }
+
+    fn req_num(&self, pos: usize, kw: &str) -> Result<f64, String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Num(n)) => Ok(*n),
+            Some(other) => Err(format!("Required argument '{kw}' expected number, got {other:?}")),
+            None => Err(format!("Missing required numeric argument '{kw}'")),
+        }
+    }
+
+    fn str_val(&self, pos: usize, kw: &str, default: &str) -> Result<String, String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Str(s)) => Ok(s.clone()),
+            Some(other) => Err(format!("Argument '{kw}' expected string, got {other:?}")),
+            None => Ok(default.to_string()),
+        }
+    }
+
+    fn bool_val(&self, pos: usize, kw: &str, default: bool) -> Result<bool, String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Bool(b)) => Ok(*b),
+            Some(other) => Err(format!("Argument '{kw}' expected bool, got {other:?}")),
+            None => Ok(default),
+        }
+    }
+
+    fn pair_f32(&self, pos: usize, kw: &str, default: (f32, f32)) -> Result<(f32, f32), String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Tuple(items) | Val::List(items)) if items.len() == 2 => {
+                let a = val_as_f32(&items[0])?;
+                let b = val_as_f32(&items[1])?;
+                Ok((a, b))
+            }
+            Some(other) => Err(format!("Argument '{kw}' expected (x, y) pair, got {other:?}")),
+            None => Ok(default),
+        }
+    }
+
+    fn color(&self, pos: usize, kw: &str, default: PremulRgba) -> Result<PremulRgba, String> {
+        match self.get_pos_or_kw(pos, kw) {
+            Some(Val::Str(s)) => Ok(Srgb8::parse(s)?.to_premul_linear()),
+            Some(Val::Tuple(items)) if items.len() == 3 || items.len() == 4 => {
+                let r = val_as_f32(&items[0])? as u8;
+                let g = val_as_f32(&items[1])? as u8;
+                let b = val_as_f32(&items[2])? as u8;
+                let a = if items.len() == 4 { val_as_f32(&items[3])? as u8 } else { 255 };
+                Ok(Srgb8([r, g, b, a]).to_premul_linear())
+            }
+            Some(other) => Err(format!("Argument '{kw}' expected '#hex' color, got {other:?}")),
+            None => Ok(default),
+        }
+    }
+
+    fn opt_color(&self, kw: &str) -> Result<Option<PremulRgba>, String> {
+        match self.kw_only(kw) {
+            Some(Val::Str(s)) => Ok(Some(Srgb8::parse(s)?.to_premul_linear())),
+            Some(other) => Err(format!("Argument '{kw}' expected '#hex' color, got {other:?}")),
+            None => Ok(None),
+        }
+    }
+}
+
+fn val_as_f32(v: &Val) -> Result<f32, String> {
+    match v {
+        Val::Num(n) => Ok(*n as f32),
+        other => Err(format!("Expected number, got {other:?}")),
+    }
+}
+
+fn val_as_pt_list(v: &Val) -> Result<Vec<(f32, f32)>, String> {
+    match v {
+        Val::List(items) | Val::Tuple(items) => {
+            let mut pts = Vec::with_capacity(items.len());
+            for it in items {
+                match it {
+                    Val::Tuple(p) | Val::List(p) if p.len() == 2 => {
+                        pts.push((val_as_f32(&p[0])?, val_as_f32(&p[1])?));
+                    }
+                    other => return Err(format!("Expected (x, y) point tuple, got {other:?}")),
+                }
+            }
+            Ok(pts)
+        }
+        other => Err(format!("Expected list of (x, y) points, got {other:?}")),
+    }
+}
+
+fn collect_layers_recursive(val: &Val, prefix: &str, is_helper: bool, out: &mut Vec<Layer>) {
+    match val {
+        Val::LayerObj(l) => {
+            let mut layer = (**l).clone();
+            if layer.name.is_empty() {
+                layer.name = prefix.to_string();
+            }
+            layer.is_helper = is_helper;
+            out.push(layer);
+        }
+        Val::List(items) | Val::Tuple(items) => {
+            for (idx, it) in items.iter().enumerate() {
+                collect_layers_recursive(it, &format!("{prefix}_{idx}"), is_helper, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn decorate_err(op: &str, msg: String) -> String {
+    if let Some(hint) = op_usage_hint(op) {
+        format!("{msg}\n  hint: {hint}")
+    } else {
+        msg
+    }
+}
+
+impl<'a> EvalEnv<'a> {
+    fn eval_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
+        match stmt {
+            Stmt::DefMacro { name, params, body } => {
+                self.macros.insert(
+                    name.clone(),
+                    UserMacro {
+                        params: params.clone(),
+                        body: body.clone(),
+                    },
+                );
+            }
+            Stmt::Assign(name, expr) => {
+                let v = self.eval_expr(expr)?;
+                let is_helper = name.starts_with('_');
+                match v {
+                    Val::Num(n) => {
+                        self.scene.current.scalars.insert(name.clone(), n);
+                        self.locals.insert(name.clone(), Val::Num(n));
+                    }
+                    Val::LayerObj(mut layer) => {
+                        layer.name = name.clone();
+                        layer.is_helper = is_helper;
+                        self.locals.insert(name.clone(), Val::LayerObj(layer.clone()));
+                        self.scene.upsert_layer(*layer);
+                    }
+                    Val::List(ref items) => {
+                        let mut extracted = Vec::new();
+                        for (idx, it) in items.iter().enumerate() {
+                            collect_layers_recursive(it, &format!("{name}_{idx}"), is_helper, &mut extracted);
+                        }
+                        for l in extracted {
+                            self.scene.upsert_layer(l);
+                        }
+                        self.locals.insert(name.clone(), v);
+                    }
+                    other => {
+                        self.locals.insert(name.clone(), other);
+                    }
+                }
+            }
+            Stmt::Expr(expr) => {
+                let v = self.eval_expr(expr)?;
+                let base_idx = self.scene.current.layers.len() + 1;
+                let mut extracted = Vec::new();
+                collect_layers_recursive(&v, &format!("layer_{base_idx}"), false, &mut extracted);
+                for l in extracted {
+                    self.scene.upsert_layer(l);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn eval_expr(&mut self, expr: &Expr) -> Result<Val, String> {
+        match expr {
+            Expr::Num(n) => Ok(Val::Num(*n)),
+            Expr::Str(s) => Ok(Val::Str(s.clone())),
+            Expr::Bool(b) => Ok(Val::Bool(*b)),
+            Expr::Ident(id) => {
+                if id == "pi" {
+                    return Ok(Val::Num(std::f64::consts::PI));
+                }
+                if let Some(v) = self.locals.get(id) {
+                    return Ok(v.clone());
+                }
+                if let Some(&n) = self.scene.current.scalars.get(id) {
+                    return Ok(Val::Num(n));
+                }
+                if let Some(l) = self.scene.find_layer(id) {
+                    return Ok(Val::LayerObj(Box::new(l.clone())));
+                }
+                Ok(Val::Str(id.clone()))
+            }
+            Expr::Tuple(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    out.push(self.eval_expr(it)?);
+                }
+                Ok(Val::Tuple(out))
+            }
+            Expr::List(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for it in items {
+                    out.push(self.eval_expr(it)?);
+                }
+                Ok(Val::List(out))
+            }
+            Expr::ListComp { body, var, iter_expr } => {
+                let iter_items = match self.eval_expr(iter_expr)? {
+                    Val::List(v) | Val::Tuple(v) => v,
+                    other => {
+                        return Err(format!(
+                            "List comprehension target after 'in' must be range(...) or list, got {other:?}"
+                        ))
+                    }
+                };
+                if iter_items.len() > 10_000 {
+                    return Err("List comprehension exceeds 10,000 iteration safety limit".to_string());
+                }
+                let prev_binding = self.locals.get(var).cloned();
+                let mut results = Vec::with_capacity(iter_items.len());
+                for item in iter_items {
+                    self.locals.insert(var.clone(), item);
+                    results.push(self.eval_expr(body)?);
+                }
+                match prev_binding {
+                    Some(old) => {
+                        self.locals.insert(var.clone(), old);
+                    }
+                    None => {
+                        self.locals.remove(var);
+                    }
+                }
+                Ok(Val::List(results))
+            }
+            Expr::Index { target, index } => {
+                let container = self.eval_expr(target)?;
+                let idx_num = match self.eval_expr(index)? {
+                    Val::Num(n) => n.round() as isize,
+                    other => return Err(format!("List/tuple index must be number, got {other:?}")),
+                };
+                match container {
+                    Val::List(items) | Val::Tuple(items) => {
+                        let len = items.len() as isize;
+                        let actual = if idx_num < 0 { len + idx_num } else { idx_num };
+                        if actual < 0 || actual >= len {
+                            return Err(format!("Index {idx_num} out of bounds for length {len}"));
+                        }
+                        Ok(items[actual as usize].clone())
+                    }
+                    other => Err(format!("Cannot index into {other:?}")),
+                }
+            }
+            Expr::Neg(inner) => match self.eval_expr(inner)? {
+                Val::Num(n) => Ok(Val::Num(-n)),
+                other => Err(format!("Cannot negate non-numeric value {other:?}")),
+            },
+            Expr::Binary(op, l, r) => {
+                let lv = self.eval_expr(l)?;
+                let rv = self.eval_expr(r)?;
+                if *op == '+' {
+                    if let (Val::Str(sa), Val::Str(sb)) = (&lv, &rv) {
+                        return Ok(Val::Str(format!("{sa}{sb}")));
+                    }
+                }
+                let ln = match lv {
+                    Val::Num(n) => n,
+                    o => return Err(format!("Left operand of '{op}' must be number, got {o:?}")),
+                };
+                let rn = match rv {
+                    Val::Num(n) => n,
+                    o => return Err(format!("Right operand of '{op}' must be number, got {o:?}")),
+                };
+                match op {
+                    '+' => Ok(Val::Num(ln + rn)),
+                    '-' => Ok(Val::Num(ln - rn)),
+                    '*' => Ok(Val::Num(ln * rn)),
+                    '/' => {
+                        if rn.abs() < 1e-12 {
+                            Err("Division by zero".to_string())
+                        } else {
+                            Ok(Val::Num(ln / rn))
+                        }
+                    }
+                    _ => Err(format!("Unknown binary operator '{op}'")),
+                }
+            }
+            Expr::Call { name, args } => {
+                let ea = self.eval_args(args)?;
+                if let Some(mac) = self.macros.get(name).cloned() {
+                    return self.invoke_user_macro(name, &mac, &ea);
+                }
+                self.eval_call(name, &ea).map_err(|e| decorate_err(name, e))
+            }
+            Expr::Pipe { base, ops } => {
+                let mut cur = self.eval_expr(base)?;
+                for (op_name, raw_args) in ops {
+                    let ea = self.eval_args(raw_args)?;
+                    let Val::LayerObj(layer) = cur else {
+                        return Err(format!("Pipe operator '{op_name}' expects a layer or group input"));
+                    };
+                    let next_layer = self
+                        .eval_pipe_op(*layer, op_name, &ea)
+                        .map_err(|e| decorate_err(op_name, e))?;
+                    cur = Val::LayerObj(Box::new(next_layer));
+                }
+                Ok(cur)
+            }
+        }
+    }
+
+    fn invoke_user_macro(&mut self, name: &str, mac: &UserMacro, args: &EvalArgs) -> Result<Val, String> {
+        if self.call_depth >= 32 {
+            return Err(format!("Macro recursion limit exceeded in '{name}'"));
+        }
+        let mut bound = BTreeMap::new();
+        for (idx, (pname, default_expr)) in mac.params.iter().enumerate() {
+            if let Some(v) = args.get_pos_or_kw(idx, pname) {
+                bound.insert(pname.clone(), v.clone());
+            } else if let Some(def_e) = default_expr {
+                let dv = self.eval_expr(def_e)?;
+                bound.insert(pname.clone(), dv);
+            } else {
+                return Err(format!("Missing required argument '{pname}' in call to macro '{name}()'"));
+            }
+        }
+
+        let saved_locals = self.locals.clone();
+        for (k, v) in bound {
+            self.locals.insert(k, v);
+        }
+        self.call_depth += 1;
+        let res = self.eval_expr(&mac.body);
+        self.call_depth -= 1;
+        self.locals = saved_locals;
+        res
+    }
+
+    fn eval_args(&mut self, raw: &[CallArg]) -> Result<EvalArgs, String> {
+        let mut out = Vec::with_capacity(raw.len());
+        for a in raw {
+            out.push((a.key.clone(), self.eval_expr(&a.val)?));
+        }
+        Ok(EvalArgs(out))
+    }
+
+    fn eval_call(&mut self, name: &str, args: &EvalArgs) -> Result<Val, String> {
+        match name {
+            "sin" => Ok(Val::Num(args.req_num(0, "x")?.sin())),
+            "cos" => Ok(Val::Num(args.req_num(0, "x")?.cos())),
+            "sqrt" => Ok(Val::Num(args.req_num(0, "x")?.max(0.0).sqrt())),
+            "abs" => Ok(Val::Num(args.req_num(0, "x")?.abs())),
+            "str" => match args.get_pos_or_kw(0, "val") {
+                Some(Val::Num(n)) => {
+                    if (n.fract()).abs() < 1e-9 {
+                        Ok(Val::Str(format!("{}", *n as i64)))
+                    } else {
+                        Ok(Val::Str(format!("{n:.2}")))
+                    }
+                }
+                Some(Val::Str(s)) => Ok(Val::Str(s.clone())),
+                Some(Val::Bool(b)) => Ok(Val::Str(b.to_string())),
+                other => Err(format!("str() unsupported argument {other:?}")),
+            },
+            "range" => {
+                let pos_nums: Vec<i64> = args
+                    .0
+                    .iter()
+                    .filter(|(k, _)| k.is_none())
+                    .map(|(_, v)| match v {
+                        Val::Num(n) => Ok(n.round() as i64),
+                        other => Err(format!("range() expects integer arguments, got {other:?}")),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (start, stop, step) = match pos_nums.as_slice() {
+                    [stop] => (0, *stop, 1),
+                    [start, stop] => (*start, *stop, 1),
+                    [start, stop, step] => (*start, *stop, *step),
+                    _ => return Err("range() expects 1, 2, or 3 arguments".to_string()),
+                };
+                if step == 0 {
+                    return Err("range() step cannot be 0".to_string());
+                }
+                let mut seq = Vec::new();
+                let mut cur = start;
+                while (step > 0 && cur < stop) || (step < 0 && cur > stop) {
+                    if seq.len() >= 10_000 {
+                        return Err("range() exceeds 10,000 items limit".to_string());
+                    }
+                    seq.push(Val::Num(cur as f64));
+                    cur += step;
+                }
+                Ok(Val::List(seq))
+            }
+            "canvas" => {
+                let w = args.req_num(0, "w")?.max(1.0) as u32;
+                let h = args.req_num(1, "h")?.max(1.0) as u32;
+                let bg = args.color(2, "bg", Srgb8([15, 23, 42, 255]).to_premul_linear())?;
+                let safe = args.num(3, "safe", 40.0)? as i32;
+                self.scene.current.width = w;
+                self.scene.current.height = h;
+                self.scene.current.bg_color = bg;
+                self.scene.current.safe_margin = safe.max(0);
+                Ok(Val::Unit)
+            }
+            "del" => {
+                let target = args.str_val(0, "name", "")?;
+                self.scene.delete_layer(&target);
+                self.locals.remove(&target);
+                Ok(Val::Unit)
+            }
+            "group" => {
+                let list_val = args
+                    .get_pos_or_kw(0, "layers")
+                    .ok_or_else(|| "group() requires a list of layers `[l1, l2, ...]`".to_string())?;
+                let isolated = args.bool_val(1, "isolated", false)?;
+                let mut children = Vec::new();
+                collect_layers_recursive(list_val, "child", false, &mut children);
+                // Remove grouped named layers from root scene if they were previously auto-inserted, preventing double draw!
+                for ch in &children {
+                    if !ch.name.is_empty() {
+                        self.scene.delete_layer(&ch.name);
+                    }
+                }
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Group { children, isolated },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "anchor" => {
+                let a = args.str_val(0, "name", "center")?;
+                Ok(Val::Anchor(a))
+            }
+            "brush" => {
+                let r = args.num(0, "r", 14.0)? as f32;
+                let hard = args.num(1, "hard", 0.5)? as f32;
+                let spacing = args.num(2, "spacing", 0.12)? as f32;
+                let aspect = args.num(3, "aspect", 1.0)? as f32;
+                let angle_deg = args.num(4, "angle", 0.0)? as f32;
+                let jitter = args.num(5, "jitter", 0.0)? as f32;
+                let seed = args.num(6, "seed", 1.0)? as u64;
+                Ok(Val::Brush(BrushSpec {
+                    radius: r,
+                    hardness: hard,
+                    spacing,
+                    aspect,
+                    angle_deg,
+                    jitter,
+                    seed,
+                }))
+            }
+            "line" => {
+                let p0 = args.pair_f32(0, "from", (0.0, 0.0))?;
+                let p1 = args.pair_f32(1, "to", (100.0, 100.0))?;
+                Ok(Val::PathSpec(PathVal::Explicit(vec![vec![p0, p1]])))
+            }
+            "spline" => {
+                let pts_val = args
+                    .get_pos_or_kw(0, "pts")
+                    .ok_or_else(|| "spline() requires list of (x,y) points".to_string())?;
+                let pts = val_as_pt_list(pts_val)?;
+                Ok(Val::PathSpec(PathVal::Explicit(vec![sample_catmull_rom(&pts, 20)])))
+            }
+            "bezier" => {
+                let p0 = args.pair_f32(0, "p0", (0.0, 0.0))?;
+                let c1 = args.pair_f32(1, "c1", (30.0, 0.0))?;
+                let c2 = args.pair_f32(2, "c2", (70.0, 100.0))?;
+                let p3 = args.pair_f32(3, "p3", (100.0, 100.0))?;
+                Ok(Val::PathSpec(PathVal::Explicit(vec![sample_cubic_bezier(p0, c1, c2, p3, 32)])))
+            }
+            "arc" => {
+                let center = args.pair_f32(0, "center", (0.0, 0.0))?;
+                let r = args.req_num(1, "r")? as f32;
+                let a0 = args.num(2, "start", 0.0)? as f32;
+                let a1 = args.num(3, "end", 180.0)? as f32;
+                Ok(Val::PathSpec(PathVal::Explicit(vec![sample_arc(center, r, a0, a1, 36)])))
+            }
+            "along_alpha" => {
+                let side = args.str_val(0, "side", "all")?;
+                let offset = args.num(1, "offset", 0.0)? as f32;
+                Ok(Val::PathSpec(PathVal::AlongAlpha { side, offset }))
+            }
+            "open" => {
+                let rel = args.str_val(0, "path", "")?;
+                let full = if Path::new(&rel).is_absolute() {
+                    PathBuf::from(&rel)
+                } else {
+                    self.base_dir.join(&rel)
+                };
+                let surf = load_image_file(&full)?;
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Raster, surf))))
+            }
+            "layer" => {
+                let w = args.num(0, "w", self.scene.current.width as f64)? as u32;
+                let h = args.num(1, "h", self.scene.current.height as f64)? as u32;
+                let fill = args.color(2, "fill", PremulRgba::TRANSPARENT)?;
+                let surf = TileSurface::new_filled(w, h, fill);
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Raster, surf))))
+            }
+            "rect" => {
+                let w = args.req_num(0, "w")? as u32;
+                let h = args.req_num(1, "h")? as u32;
+                let radius = args.num(2, "radius", 0.0)? as f32;
+                let fill = if args.kw_only("fill").is_some() {
+                    args.opt_color("fill")?
+                } else {
+                    Some(Srgb8::WHITE.to_premul_linear())
+                };
+                let stroke = args.opt_color("stroke")?;
+                let sw = args.num(5, "sw", if stroke.is_some() { 2.0 } else { 0.0 })? as f32;
+                let surf = render_rounded_rect(w, h, radius, fill, stroke, sw);
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Shape, surf))))
+            }
+            "ellipse" => {
+                let rx = args.req_num(0, "rx")? as f32;
+                let ry = args.num(1, "ry", rx as f64)? as f32;
+                let fill = args.color(2, "fill", Srgb8::WHITE.to_premul_linear())?;
+                let surf = render_ellipse(rx, ry, fill);
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Shape, surf))))
+            }
+            "gradient" => {
+                let kind = args.str_val(0, "kind", "linear")?;
+                let w = args.num(1, "w", self.scene.current.width as f64)? as u32;
+                let h = args.num(2, "h", self.scene.current.height as f64)? as u32;
+                let from = args.pair_f32(3, "from", (0.0, 0.0))?;
+                let to = args.pair_f32(4, "to", (w as f32, 0.0))?;
+                let stops_val = args
+                    .get_pos_or_kw(5, "stops")
+                    .ok_or_else(|| "gradient() requires stops=[(0,\"#hex\"), (1,\"#hex\")]".to_string())?;
+                let mut stops = Vec::new();
+                if let Val::List(items) | Val::Tuple(items) = stops_val {
+                    for it in items {
+                        if let Val::Tuple(pair) | Val::List(pair) = it {
+                            if pair.len() == 2 {
+                                let t = val_as_f32(&pair[0])?;
+                                let c_str = match &pair[1] {
+                                    Val::Str(s) => s,
+                                    o => return Err(format!("Stop color must be hex string, got {o:?}")),
+                                };
+                                stops.push((t, Srgb8::parse(c_str)?.to_premul_linear()));
+                            }
+                        }
+                    }
+                }
+                let surf = render_gradient(w, h, kind.eq_ignore_ascii_case("radial"), from, to, &stops);
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Shape, surf))))
+            }
+            "text" => {
+                let raw_text = args.str_val(0, "text", "")?;
+                let font = args.str_val(1, "font", "cjk")?;
+                let size = args.num(2, "size", 32.0)? as f32;
+                let weight = args.num(3, "weight", 600.0)? as u16;
+                let color = args.color(4, "color", Srgb8::WHITE.to_premul_linear())?;
+                let max_w = args.kw_only("max_w").map(val_as_f32).transpose()?;
+                let line_h = args.num(6, "line_h", 1.22)? as f32;
+                let align = TextAlign::parse(&args.str_val(7, "align", "left")?)?;
+                let rendered = render_text_block(&raw_text, &font, size, weight, color, max_w, line_h, align);
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Text {
+                        text: raw_text,
+                        lines: rendered.line_count,
+                        font_size: size,
+                    },
+                    rendered.surface,
+                ))))
+            }
+            "badge_pill" => {
+                let label = args.str_val(0, "text", "")?;
+                let bg = args.color(1, "bg", Srgb8([56, 189, 248, 40]).to_premul_linear())?;
+                let fg = args.color(2, "fg", Srgb8([56, 189, 248, 255]).to_premul_linear())?;
+                let stroke = args.opt_color("stroke")?;
+                let size = args.num(4, "size", 18.0)? as f32;
+                let pad_f = args.pair_f32(5, "pad", (16.0, 8.0))?;
+                let surf = render_badge_pill(
+                    &label,
+                    bg,
+                    fg,
+                    stroke,
+                    size,
+                    (pad_f.0.max(2.0) as u32, pad_f.1.max(2.0) as u32),
+                );
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Badge { text: label },
+                    surf,
+                ))))
+            }
+            other => Err(format!("Unknown function or macro '{other}'")),
+        }
+    }
+
+    fn eval_pipe_op(&mut self, mut layer: Layer, op: &str, args: &EvalArgs) -> Result<Layer, String> {
+        // Raster-mutating ops on a Group layer materialize the group's children into `layer.surface` first!
+        let requires_raster_bake = !matches!(
+            op,
+            "named" | "move" | "translate" | "place" | "below" | "above" | "beside" | "inside" | "opacity" | "blend" | "clip_to"
+        );
+        if requires_raster_bake && matches!(layer.kind, LayerKind::Group { .. }) {
+            CanvasScene::bake_group_surface(&mut layer);
+        }
+
+        match op {
+            "move" | "translate" => {
+                let dx = args.req_num(0, "dx")? as i32;
+                let dy = args.req_num(1, "dy")? as i32;
+                layer.translate(dx, dy);
+            }
+            "named" => {
+                layer.name = args.str_val(0, "name", "")?;
+            }
+            "clip_to" => {
+                let base_name = match args.get_pos_or_kw(0, "base") {
+                    None => "@prev".to_string(),
+                    Some(Val::LayerObj(l)) => {
+                        if l.name.is_empty() { "@prev".to_string() } else { l.name.clone() }
+                    }
+                    Some(Val::Str(s)) => s.clone(),
+                    other => return Err(format!("clip_to() requires a target layer name or empty (), got {other:?}")),
+                };
+                layer.clip_to = Some(base_name);
+            }
+            "fit" => {
+                let w = args.req_num(0, "w")? as u32;
+                let h = args.req_num(1, "h")? as u32;
+                let mode = args.str_val(2, "mode", "cover")?;
+                layer.surface = fit_surface(&layer.surface, w, h, mode != "contain");
+            }
+            "resize" => {
+                let w_opt = args.kw_only("w").or_else(|| args.get_pos_or_kw(0, "w")).map(val_as_f32).transpose()?;
+                let h_opt = args.kw_only("h").or_else(|| args.get_pos_or_kw(1, "h")).map(val_as_f32).transpose()?;
+                let aspect = layer.surface.width as f32 / layer.surface.height.max(1) as f32;
+                let (tw, th) = match (w_opt, h_opt) {
+                    (Some(w), Some(h)) => (w as u32, h as u32),
+                    (Some(w), None) => (w as u32, (w / aspect).round() as u32),
+                    (None, Some(h)) => ((h * aspect).round() as u32, h as u32),
+                    (None, None) => return Err("resize() requires w= or h=".to_string()),
+                };
+                layer.surface = resize_bilinear(&layer.surface, tw, th);
+            }
+            "crop" => {
+                let x = args.req_num(0, "x")? as i32;
+                let y = args.req_num(1, "y")? as i32;
+                let w = args.req_num(2, "w")? as u32;
+                let h = args.req_num(3, "h")? as u32;
+                layer.surface = crop_surface(&layer.surface, x, y, w, h);
+            }
+            "flip" => {
+                let axis = args.str_val(0, "axis", "x")?;
+                layer.surface = flip_surface(&layer.surface, axis != "y");
+            }
+            "rot" | "rotate" => {
+                let deg = args.req_num(0, "deg")? as f32;
+                layer.surface = rotate_surface(&layer.surface, deg);
+            }
+            "place" => {
+                if let Some(at_val) = args.get_pos_or_kw(0, "at") {
+                    match at_val {
+                        Val::Anchor(anc) | Val::Str(anc) => {
+                            let dx = args.num(1, "dx", 0.0)? as i32;
+                            let dy = args.num(2, "dy", 0.0)? as i32;
+                            let (px, py) = self.scene.resolve_layer_anchor(&layer, anc, dx, dy)?;
+                            layer.x = px;
+                            layer.y = py;
+                        }
+                        Val::Tuple(pt) if pt.len() == 2 => {
+                            let [cur_bx, cur_by, _, _] = layer.canvas_bbox();
+                            let local_bx = cur_bx - layer.x;
+                            let local_by = cur_by - layer.y;
+                            layer.x = val_as_f32(&pt[0])? as i32 - local_bx;
+                            layer.y = val_as_f32(&pt[1])? as i32 - local_by;
+                        }
+                        Val::Num(nx) => {
+                            let [cur_bx, cur_by, _, _] = layer.canvas_bbox();
+                            let local_bx = cur_bx - layer.x;
+                            let local_by = cur_by - layer.y;
+                            layer.x = *nx as i32 - local_bx;
+                            layer.y = args.req_num(1, "y")? as i32 - local_by;
+                        }
+                        other => return Err(format!("Invalid place() target {other:?}")),
+                    }
+                } else {
+                    let x = args.req_num(0, "x")? as i32;
+                    let y = args.req_num(1, "y")? as i32;
+                    layer.x = x;
+                    layer.y = y;
+                }
+            }
+            "below" | "above" | "beside" | "inside" => {
+                let ref_name = match args.get_pos_or_kw(0, "ref") {
+                    Some(Val::LayerObj(l)) => l.name.clone(),
+                    Some(Val::Str(s)) => s.clone(),
+                    other => return Err(format!("{op}() requires a reference layer name, got {other:?}")),
+                };
+                let gap = if op == "inside" {
+                    args.num(1, "pad", 20.0)? as i32
+                } else {
+                    args.num(1, "gap", 16.0)? as i32
+                };
+                let align = args.str_val(2, "align", "left")?;
+                let (px, py) = self.scene.resolve_layer_relative(&layer, &ref_name, op, gap, &align)?;
+                layer.x = px;
+                layer.y = py;
+            }
+            "opacity" => {
+                layer.opacity = (args.req_num(0, "a")? as f32).clamp(0.0, 1.0);
+            }
+            "blend" => {
+                let m = args.str_val(0, "mode", "normal")?;
+                layer.blend_mode = BlendMode::parse(&m)?;
+            }
+            "mask" => {
+                let mask_surf = match args.get_pos_or_kw(0, "mask") {
+                    Some(Val::LayerObj(m)) => m.surface.clone(),
+                    Some(Val::Str(name)) => {
+                        if let Some(Val::LayerObj(m)) = self.locals.get(name) {
+                            m.surface.clone()
+                        } else if let Some(l) = self.scene.find_layer(name) {
+                            l.surface.clone()
+                        } else {
+                            return Err(format!("Mask layer '{name}' not found"));
+                        }
+                    }
+                    other => return Err(format!("mask() expects mask layer object, got {other:?}")),
+                };
+                let invert = args.bool_val(1, "invert", false)?;
+                let feather = args.num(2, "feather", 0.0)? as f32;
+                layer.surface = apply_mask(&layer.surface, &mask_surf, invert, feather);
+            }
+            "levels" => {
+                let black = args.num(0, "black", 0.0)? as f32;
+                let gamma = args.num(1, "gamma", 1.0)? as f32;
+                let white = args.num(2, "white", 255.0)? as f32;
+                layer.surface = apply_levels(&layer.surface, black, gamma, white);
+            }
+            "curves" => {
+                let pts_val = args
+                    .get_pos_or_kw(0, "pts")
+                    .ok_or_else(|| "curves() requires list of (in, out) points".to_string())?;
+                let pts = val_as_pt_list(pts_val)?;
+                layer.surface = apply_curves(&layer.surface, &pts);
+            }
+            "hsl" => {
+                let h = args.num(0, "h", 0.0)? as f32;
+                let s = args.num(1, "s", 0.0)? as f32;
+                let l = args.num(2, "l", 0.0)? as f32;
+                layer.surface = apply_hsl(&layer.surface, h, s, l);
+            }
+            "temp" => {
+                let k = args.num(0, "k", 0.0)? as f32;
+                layer.surface = apply_temperature(&layer.surface, k);
+            }
+            "blur" => {
+                let r = args.req_num(0, "r")? as f32;
+                layer.surface = gaussian_blur(&layer.surface, r);
+            }
+            "sharpen" => {
+                let amt = args.num(0, "amt", 1.0)? as f32;
+                let r = args.num(1, "r", 1.5)? as f32;
+                layer.surface = unsharp_mask(&layer.surface, amt, r);
+            }
+            "shadow" => {
+                let blur = args.num(0, "blur", 24.0)? as f32;
+                let dx = args.num(1, "dx", 0.0)? as i32;
+                let dy = args.num(2, "dy", 12.0)? as i32;
+                let color = args.color(3, "color", Srgb8([0, 0, 0, 140]).to_premul_linear())?;
+                let (ns, ox, oy) = apply_drop_shadow(&layer.surface, blur, dx, dy, color);
+                for ch in &mut layer.telemetry.spine_preview {
+                    for pt in ch {
+                        pt.0 -= ox as f32;
+                        pt.1 -= oy as f32;
+                    }
+                }
+                layer.surface = ns;
+                layer.x += ox;
+                layer.y += oy;
+            }
+            "stroke_out" => {
+                let w = args.num(0, "w", 2.0)? as f32;
+                let color = args.color(1, "color", Srgb8::WHITE.to_premul_linear())?;
+                let (ns, ox, oy) = apply_outer_stroke(&layer.surface, w, color);
+                for ch in &mut layer.telemetry.spine_preview {
+                    for pt in ch {
+                        pt.0 -= ox as f32;
+                        pt.1 -= oy as f32;
+                    }
+                }
+                layer.surface = ns;
+                layer.x += ox;
+                layer.y += oy;
+            }
+            "stroke" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let brush = extract_brush_arg(args, 1)?;
+                let color = args.color(2, "color", Srgb8::WHITE.to_premul_linear())?;
+                let mode = BlendMode::parse(&args.str_val(3, "blend", "normal")?)?;
+                let taper = args.pair_f32(4, "taper", (0.0, 0.0))?;
+                let sym = SymmetryMode::parse(&args.str_val(5, "sym", "none")?)?;
+                paint_stroke(
+                    &mut layer.surface,
+                    &chains,
+                    brush,
+                    color,
+                    mode,
+                    taper,
+                    sym,
+                    &mut layer.telemetry,
+                );
+            }
+            "smudge" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let brush = extract_brush_arg(args, 1)?;
+                let rate = args.num(2, "rate", 0.75)? as f32;
+                let flow = args.num(3, "flow", 0.0)? as f32;
+                let color = args.opt_color("color")?;
+                let merged = args.bool_val(5, "merged", false)?;
+                let taper = args.pair_f32(6, "taper", (0.0, 0.0))?;
+                let sym = SymmetryMode::parse(&args.str_val(7, "sym", "none")?)?;
+                let merged_surf = if merged { Some(self.scene.flatten()) } else { None };
+                paint_smudge(
+                    &mut layer.surface,
+                    merged_surf.as_ref(),
+                    &chains,
+                    brush,
+                    rate,
+                    flow,
+                    color,
+                    taper,
+                    sym,
+                    &mut layer.telemetry,
+                );
+            }
+            "heal" => {
+                let at = args.pair_f32(0, "at", (0.0, 0.0))?;
+                let from = args.pair_f32(1, "from", (0.0, 0.0))?;
+                let r = args.num(2, "r", 16.0)? as f32;
+                paint_heal_spot(&mut layer.surface, at, from, r, &mut layer.telemetry);
+            }
+            "heal_line" => {
+                let from = args.pair_f32(0, "from", (0.0, 0.0))?;
+                let to = args.pair_f32(1, "to", (50.0, 50.0))?;
+                let offset = args.pair_f32(2, "offset", (0.0, -24.0))?;
+                let r = args.num(3, "r", 12.0)? as f32;
+                paint_heal_line(&mut layer.surface, from, to, offset, r, &mut layer.telemetry);
+            }
+            "clone" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let offset = args.pair_f32(1, "offset", (0.0, -32.0))?;
+                let brush = extract_brush_arg(args, 2)?;
+                paint_clone(&mut layer.surface, &chains, offset, brush, &mut layer.telemetry);
+            }
+            "dodge" | "burn" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let r = args.num(1, "r", 20.0)? as f32;
+                let range = args.str_val(2, "range", if op == "dodge" { "highlights" } else { "shadows" })?;
+                let exp = args.num(3, "exp", 0.3)? as f32;
+                paint_dodge_burn(&mut layer.surface, &chains, r, &range, exp, op == "dodge", &mut layer.telemetry);
+            }
+            "convolve" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let mode = args.str_val(1, "mode", "blur")?;
+                let r = args.num(2, "r", 12.0)? as f32;
+                let amt = args.num(3, "amt", 0.5)? as f32;
+                paint_convolve_or_erase(&mut layer.surface, &chains, r, 0.3, amt, &mode, &mut layer.telemetry);
+            }
+            "erase" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let r = args.num(1, "r", 16.0)? as f32;
+                let hard = args.num(2, "hard", 0.5)? as f32;
+                let amt = args.num(3, "amt", 1.0)? as f32;
+                paint_convolve_or_erase(&mut layer.surface, &chains, r, hard, amt, "erase", &mut layer.telemetry);
+            }
+            other => return Err(format!("Unknown pipe operator '{other}'")),
+        }
+        Ok(layer)
+    }
+}
+
+fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
+    Layer {
+        name: String::new(),
+        kind,
+        surface,
+        x: 0,
+        y: 0,
+        opacity: 1.0,
+        blend_mode: BlendMode::Normal,
+        visible: true,
+        is_helper: false,
+        clip_to: None,
+        telemetry: PaintTelemetry::default(),
+    }
+}
+
+fn extract_path_arg(args: &EvalArgs, surf: &TileSurface) -> Result<Vec<Vec<(f32, f32)>>, String> {
+    match args.get_pos_or_kw(0, "path") {
+        Some(Val::PathSpec(ps)) => Ok(ps.resolve(surf)),
+        Some(v @ Val::List(_)) => Ok(vec![val_as_pt_list(v)?]),
+        other => Err(format!("Expected stroke path (spline/line/bezier/along_alpha), got {other:?}")),
+    }
+}
+
+fn extract_brush_arg(args: &EvalArgs, pos: usize) -> Result<BrushSpec, String> {
+    match args.get_pos_or_kw(pos, "brush") {
+        Some(Val::Brush(b)) => Ok(*b),
+        None => {
+            let mut b = BrushSpec::default();
+            if let Some(Val::Num(r)) = args.kw_only("r") {
+                b.radius = *r as f32;
+            }
+            if let Some(Val::Num(h)) = args.kw_only("hard") {
+                b.hardness = *h as f32;
+            }
+            Ok(b)
+        }
+        Some(other) => Err(format!("Expected brush(...) spec, got {other:?}")),
+    }
+}
+
+/// Evaluate transactional `Strata-Pipe` code with persistent macros (`session`).
+pub fn eval_session(
+    session: &mut EvalSession,
+    script: &str,
+    base_dir: &Path,
+    strict: bool,
+) -> Result<SceneLintReport, String> {
+    let saved_scene = session.scene.current.clone();
+    let saved_macros = session.macros.clone();
+    session.scene.push_undo();
+
+    let run = (|| -> Result<SceneLintReport, String> {
+        let mut lexer = Lexer::new(script);
+        let toks = lexer.tokenize()?;
+        let mut parser = Parser::new(toks);
+        let stmts = parser.parse_program()?;
+        let mut env = EvalEnv {
+            scene: &mut session.scene,
+            macros: &mut session.macros,
+            base_dir: base_dir.to_path_buf(),
+            locals: BTreeMap::new(),
+            call_depth: 0,
+        };
+        for st in &stmts {
+            env.eval_stmt(st)?;
+        }
+        Ok(audit_scene(env.scene))
+    })();
+
+    match run {
+        Ok(report) => {
+            if strict && report.has_strict_violations() {
+                session.scene.current = saved_scene;
+                session.macros = saved_macros;
+                session.scene.undo_stack.pop();
+                return Err(format!(
+                    "Strict visual lint rollback: OVF={:.1}% exceeds 2% threshold ({})",
+                    report.max_overflow_pct,
+                    report.warnings.join("; ")
+                ));
+            }
+            Ok(report)
+        }
+        Err(e) => {
+            session.scene.current = saved_scene;
+            session.macros = saved_macros;
+            session.scene.undo_stack.pop();
+            Err(e)
+        }
+    }
+}
+
+/// Convenience stateless-macro wrapper for one-shot evaluation on `CanvasScene`.
+pub fn eval_script(
+    scene: &mut CanvasScene,
+    script: &str,
+    base_dir: &Path,
+    strict: bool,
+) -> Result<SceneLintReport, String> {
+    let mut macros = BTreeMap::new();
+    let saved = scene.current.clone();
+    scene.push_undo();
+
+    let run = (|| -> Result<SceneLintReport, String> {
+        let mut lexer = Lexer::new(script);
+        let toks = lexer.tokenize()?;
+        let mut parser = Parser::new(toks);
+        let stmts = parser.parse_program()?;
+        let mut env = EvalEnv {
+            scene,
+            macros: &mut macros,
+            base_dir: base_dir.to_path_buf(),
+            locals: BTreeMap::new(),
+            call_depth: 0,
+        };
+        for st in &stmts {
+            env.eval_stmt(st)?;
+        }
+        Ok(audit_scene(env.scene))
+    })();
+
+    match run {
+        Ok(report) => {
+            if strict && report.has_strict_violations() {
+                scene.current = saved;
+                scene.undo_stack.pop();
+                return Err(format!(
+                    "Strict visual lint rollback: OVF={:.1}% exceeds 2% threshold ({})",
+                    report.max_overflow_pct,
+                    report.warnings.join("; ")
+                ));
+            }
+            Ok(report)
+        }
+        Err(e) => {
+            scene.current = saved;
+            scene.undo_stack.pop();
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn def_macro_comprehension_group_and_clip_to_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(800, 400, bg="#0f172a", safe=24)
+labels = ["Alpha", "Beta", "Gamma"]
+colors = ["#38bdf8", "#a78bfa", "#34d399"]
+
+def make_card(idx, title, tint="#38bdf8") = (
+  group([
+    rect(210, 140, radius=18, fill="#1e293b", stroke=tint, sw=2),
+    badge_pill("0" + str(idx + 1) + " " + title, bg="#0f172acc", fg=tint, size=15, pad=(12, 6)) | place(16, 18)
+  ], isolated=true)
+  | place(40 + idx * 250, 60)
+  | shadow(blur=12, dy=6, color="#00000088")
+)
+
+cards = [make_card(i, labels[i], colors[i]) for i in range(3)]
+
+base_pill = rect(300, 70, radius=35, fill="#1e293b") | place(40, 260)
+stripe = rect(300, 35, fill="#38bdf8") | place(40, 260) | clip_to(base_pill)
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.2 script failed");
+        assert_eq!(report.max_overflow_pct, 0.0);
+        // 3 generated cards + base_pill + stripe = 5 visible layers
+        assert_eq!(report.visible_layers, 5);
+        let flat = scene.flatten();
+        // Top-left corner of base_pill at (42, 262) is outside rounded r=35 corner, so clip_to keeps it dark bg!
+        assert!(flat.get(42, 262).0[2] < 0.25);
+        // Center-top of base_pill at (190, 275) is inside rounded rect and hit by clipped cyan stripe!
+        assert!(flat.get(190, 275).to_straight_linear()[2] > 0.6);
+    }
+}

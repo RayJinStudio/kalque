@@ -1,0 +1,20 @@
+[package]
+name = "strata-print"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Print preflight & DFM audit addon (DPI, bleed coverage, CMYK total ink limit & out-of-gamut check) for Strata"
+
+[[bin]]
+name = "strata-print"
+path = "src/main.rs"
+
+[dependencies]
+strata-core = { path = "../strata-core" }
+strata-lang = { path = "../strata-lang" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
