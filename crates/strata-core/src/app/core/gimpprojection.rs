@@ -250,7 +250,7 @@ pub(crate) fn materialize_raw_layer_surface(layer: &Layer, env: StyleEnv) -> (Ti
             });
             if let Some([gx, gy, gw, gh]) = bbox_opt {
                 let mut sub = TileSurface::new(gw.max(1) as u32, gh.max(1) as u32);
-                composite_layer_list_with_env(&mut sub, children, -(gx + layer.x), -(gy + layer.y), env);
+                composite_layer_list_with_env(&mut sub, children, -gx, -gy, env);
                 (sub, gx + layer.x, gy + layer.y)
             } else {
                 (TileSurface::new(1, 1), layer.x, layer.y)

@@ -9,7 +9,7 @@ use super::psd_layer_res_load::{
 use super::psd_layer_res_lrfx::StyleFill;
 use super::psd_layer_res_patt::{encode_patt_block, encode_ptfl_fill_block};
 use super::psd_layer_res_smart::encode_sold_block;
-use super::psd_layer_res_text::encode_tysh_block;
+use super::psd_layer_res_text::encode_tysh_block_with_bounds;
 use super::psd_lfx2_save::encode_lfx2_payload;
 use super::psd_util::{is_psb_8byte_resource_key, packbits_encode_row};
 use crate::app::core::gimpimage::CanvasScene;
@@ -213,6 +213,9 @@ fn append_iopa_and_lfx2_blocks(
     version: u16,
     layer: &Layer,
     patterns: &mut Vec<PsdPattern>,
+    ox: i32,
+    oy: i32,
+    pixel_rect: Option<[i32; 4]>,
 ) {
     if let LayerKind::Adjustment { ref spec } = layer.kind {
         let (akey, mut apayload) = encode_adjustment_block(spec);
@@ -287,7 +290,14 @@ fn append_iopa_and_lfx2_blocks(
             append_tagged_block(extra, version, b"knko", &[meta.knockout, 0, 0, 0], 1);
         }
         if let Some(ref ti) = meta.text_info {
-            let mut tp = encode_tysh_block(ti);
+            let mut ti_shifted = ti.clone();
+            ti_shifted.transform[4] += f64::from(ox);
+            ti_shifted.transform[5] += f64::from(oy);
+            let rwh = Some((
+                f64::from(layer.surface.width.max(1)),
+                f64::from(layer.surface.height.max(1)),
+            ));
+            let mut tp = encode_tysh_block_with_bounds(&ti_shifted, pixel_rect, rwh);
             if tp.len() % 4 != 0 {
                 let pad = 4 - (tp.len() % 4);
                 tp.resize(tp.len() + pad, 0);
@@ -507,7 +517,7 @@ pub fn encode_psd_version_bytes(scene: &CanvasScene, version: u16) -> Result<Vec
                     append_pascal_name_padded4(&mut extra, &layer.name);
                     append_luni_tagged_block(&mut extra, version, &layer.name);
                     append_lsct_tagged_block(&mut extra, version, 1, Some(section_key));
-                    append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns);
+                    append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns, 0, 0, None);
 
                     layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                     layer_info.extend_from_slice(&extra);
@@ -604,7 +614,7 @@ pub fn encode_psd_version_bytes(scene: &CanvasScene, version: u16) -> Result<Vec
                         extra.extend_from_slice(&0_u32.to_be_bytes());
                         append_pascal_name_padded4(&mut extra, &layer.name);
                         append_luni_tagged_block(&mut extra, version, &layer.name);
-                        append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns);
+                        append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns, *ox, *oy, None);
 
                         layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                         layer_info.extend_from_slice(&extra);
@@ -676,7 +686,7 @@ pub fn encode_psd_version_bytes(scene: &CanvasScene, version: u16) -> Result<Vec
                         extra.extend_from_slice(&0_u32.to_be_bytes());
                         append_pascal_name_padded4(&mut extra, &layer.name);
                         append_luni_tagged_block(&mut extra, version, &layer.name);
-                        append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns);
+                        append_iopa_and_lfx2_blocks(&mut extra, version, layer, &mut all_patterns, *ox, *oy, Some([x0, y0, x1, y1]));
 
                         layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                         layer_info.extend_from_slice(&extra);

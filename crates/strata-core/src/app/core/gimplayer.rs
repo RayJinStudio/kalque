@@ -144,6 +144,10 @@ impl Layer {
     /// Translate layer (and if a vector mask is linked `!not_linked` or a `PtFl` pattern fill is `linked`, update phase/knots).
     pub fn translate(&mut self, dx: i32, dy: i32) {
         if let Some(ref mut meta) = self.psd_meta {
+            if let Some(ref mut ti) = meta.text_info {
+                ti.transform[4] += f64::from(dx);
+                ti.transform[5] += f64::from(dy);
+            }
             if let Some(ref mut pf) = meta.pattern_fill {
                 if pf.linked {
                     pf.phase.0 += dx as f32;
@@ -230,6 +234,9 @@ impl Layer {
         self.fill_opacity = 1.0;
         self.vector_mask = None;
         self.styles = LayerStyles::default();
+        if let Some(ref mut meta) = self.psd_meta {
+            meta.text_info = None;
+        }
     }
 }
 

@@ -190,7 +190,7 @@ impl CanvasScene {
                         global_altitude,
                         effects_visible,
                     };
-                    composite_layer_list_with_env(&mut buf, children, -(gx + layer.x), -(gy + layer.y), env);
+                    composite_layer_list_with_env(&mut buf, children, -gx, -gy, env);
                     layer.surface = buf;
                     layer.x += gx;
                     layer.y += gy;

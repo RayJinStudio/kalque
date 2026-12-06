@@ -342,6 +342,7 @@ pub enum TdtaNode {
     Dict(Vec<(String, TdtaNode)>),
     Array(Vec<TdtaNode>),
     String(String),
+    Int(i64),
     Number(f64),
     Bool(bool),
     Name(String),
@@ -371,6 +372,7 @@ impl TdtaNode {
 
     pub fn as_f64(&self) -> Option<f64> {
         match self {
+            TdtaNode::Int(i) => Some(*i as f64),
             TdtaNode::Number(v) => Some(*v),
             TdtaNode::String(s) => s.trim().parse::<f64>().ok(),
             _ => None,
@@ -380,6 +382,7 @@ impl TdtaNode {
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             TdtaNode::Bool(b) => Some(*b),
+            TdtaNode::Int(i) => Some(*i != 0),
             TdtaNode::Number(n) => Some(*n != 0.0),
             TdtaNode::String(s) => match s.trim() {
                 "true" => Some(true),
@@ -619,6 +622,11 @@ fn parse_tdta_value(b: &[u8], pos: &mut usize, depth: usize) -> Result<TdtaNode,
             "true" => Ok(TdtaNode::Bool(true)),
             "false" => Ok(TdtaNode::Bool(false)),
             _ => {
+                if !tok.contains('.') && !tok.contains('e') && !tok.contains('E') {
+                    if let Ok(i) = tok.parse::<i64>() {
+                        return Ok(TdtaNode::Int(i));
+                    }
+                }
                 if let Ok(n) = tok.parse::<f64>() {
                     Ok(TdtaNode::Number(n))
                 } else {
@@ -632,33 +640,71 @@ fn parse_tdta_value(b: &[u8], pos: &mut usize, depth: usize) -> Result<TdtaNode,
 /// Serialize a `TdtaNode` back into Photoshop's UTF-16BE PostScript `EngineData` byte stream.
 pub fn encode_tdta(node: &TdtaNode) -> Vec<u8> {
     let mut out = Vec::new();
+    out.extend_from_slice(b"\n\n");
     write_tdta_node(&mut out, node, 0);
     out
 }
 
+fn format_tdta_float(n: f64) -> String {
+    if !n.is_finite() {
+        return "0.0".to_string();
+    }
+    let clean = if n.abs() < 1e-12 { 0.0 } else { n };
+    if (clean.fract()).abs() < 1e-9 && clean.abs() < 1e15 {
+        return format!("{:.1}", clean);
+    }
+    let s = format!("{clean:.5}");
+    let trimmed = s.trim_end_matches('0');
+    if trimmed.ends_with('.') {
+        format!("{trimmed}0")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn write_tdta_node(out: &mut Vec<u8>, node: &TdtaNode, indent: usize) {
-    let pad = "  ".repeat(indent);
+    let pad = "\t".repeat(indent);
     match node {
         TdtaNode::Dict(entries) => {
             out.extend_from_slice(b"<<\n");
             for (k, v) in entries {
                 out.extend_from_slice(pad.as_bytes());
-                out.extend_from_slice(b"  /");
+                out.extend_from_slice(b"\t/");
                 out.extend_from_slice(k.as_bytes());
-                out.push(b' ');
-                write_tdta_node(out, v, indent + 1);
+                if matches!(v, TdtaNode::Dict(_)) {
+                    out.push(b'\n');
+                    out.extend_from_slice(pad.as_bytes());
+                    out.push(b'\t');
+                    write_tdta_node(out, v, indent + 1);
+                } else {
+                    out.push(b' ');
+                    write_tdta_node(out, v, indent + 1);
+                }
                 out.push(b'\n');
             }
             out.extend_from_slice(pad.as_bytes());
             out.extend_from_slice(b">>");
         }
         TdtaNode::Array(items) => {
-            out.extend_from_slice(b"[ ");
-            for it in items {
-                write_tdta_node(out, it, indent + 1);
-                out.push(b' ');
+            let has_dict = items.iter().any(|it| matches!(it, TdtaNode::Dict(_)));
+            if has_dict {
+                out.extend_from_slice(b"[\n");
+                for it in items {
+                    out.extend_from_slice(pad.as_bytes());
+                    out.push(b'\t');
+                    write_tdta_node(out, it, indent + 1);
+                    out.push(b'\n');
+                }
+                out.extend_from_slice(pad.as_bytes());
+                out.push(b']');
+            } else {
+                out.extend_from_slice(b"[ ");
+                for it in items {
+                    write_tdta_node(out, it, indent + 1);
+                    out.push(b' ');
+                }
+                out.push(b']');
             }
-            out.push(b']');
         }
         TdtaNode::String(s) => {
             out.push(b'(');
@@ -673,12 +719,11 @@ fn write_tdta_node(out: &mut Vec<u8>, node: &TdtaNode, indent: usize) {
             }
             out.push(b')');
         }
+        TdtaNode::Int(i) => {
+            out.extend_from_slice(format!("{i}").as_bytes());
+        }
         TdtaNode::Number(n) => {
-            if (n.fract()).abs() < 1e-9 && n.abs() < 1e15 {
-                out.extend_from_slice(format!("{}", *n as i64).as_bytes());
-            } else {
-                out.extend_from_slice(format!("{n:.5}").as_bytes());
-            }
+            out.extend_from_slice(format_tdta_float(*n).as_bytes());
         }
         TdtaNode::Bool(b) => {
             out.extend_from_slice(if *b { b"true" } else { b"false" });

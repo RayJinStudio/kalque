@@ -17,7 +17,8 @@ use strata_core::paint::{
 use strata_core::paint::{paint_texture_stroke, TextureBrushSpec};
 use strata_core::shapes::{load_image_file_sized, render_ellipse, render_gradient, render_rounded_rect};
 use std::sync::Arc;
-use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
+use strata_core::text::{render_text_block, TextAlign};
+use strata_core::{PsdTextLayerInfo, PsdTextStyleRun};
 use strata_core::scene::composite_layer_list;
 use strata_core::{
     audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file,
@@ -1881,15 +1882,10 @@ impl<'a> EvalEnv<'a> {
                 let max_w = args.kw_only("max_w").map(val_as_f32).transpose()?;
                 let line_h = args.num(6, "line_h", 1.22)? as f32;
                 let align = TextAlign::parse(&args.str_val(7, "align", "left")?)?;
-                let rendered = render_text_block(&raw_text, &font, size, weight, color, max_w, line_h, align);
-                Ok(Val::LayerObj(Box::new(new_layer(
-                    LayerKind::Text {
-                        text: raw_text,
-                        lines: rendered.line_count,
-                        font_size: size,
-                    },
-                    rendered.surface,
-                ))))
+                let lyr = build_editable_psd_text_layer(
+                    &raw_text, &font, size, weight, color, max_w, line_h, align,
+                );
+                Ok(Val::LayerObj(Box::new(lyr)))
             }
             "adj_levels" => {
                 let b0 = args.num(0, "black", 0.0)? as f32;
@@ -2120,17 +2116,45 @@ impl<'a> EvalEnv<'a> {
                 let stroke = args.opt_color("stroke")?;
                 let size = args.num(4, "size", 18.0)? as f32;
                 let pad_f = args.pair_f32(5, "pad", (16.0, 8.0))?;
-                let surf = render_badge_pill(
+                let pad_x = pad_f.0.max(2.0) as u32;
+                let pad_y = pad_f.1.max(2.0) as u32;
+
+                let mut txt_layer = build_editable_psd_text_layer(
                     &label,
-                    bg,
-                    fg,
-                    stroke,
+                    "cjk",
                     size,
-                    (pad_f.0.max(2.0) as u32, pad_f.1.max(2.0) as u32),
+                    700,
+                    fg,
+                    None,
+                    1.15,
+                    TextAlign::Left,
                 );
+                txt_layer.name = "胶囊文字".to_string();
+                let bbox = txt_layer
+                    .surface
+                    .content_bbox(0.02)
+                    .unwrap_or([0, 0, txt_layer.surface.width as i32, txt_layer.surface.height as i32]);
+                let tw = bbox[2].max(1) as u32;
+                let th = bbox[3].max(1) as u32;
+                let pill_w = tw + pad_x * 2;
+                let pill_h = th + pad_y * 2;
+                let sw = if stroke.is_some() { 1.5 } else { 0.0 };
+                let mut pill_bg = new_layer(
+                    LayerKind::Shape,
+                    render_rounded_rect(pill_w, pill_h, pill_h as f32 * 0.5, Some(bg), stroke, sw),
+                );
+                pill_bg.name = "胶囊底框".to_string();
+
+                let ox = (pill_w as i32 - tw as i32) / 2 - bbox[0];
+                let oy = (pill_h as i32 - th as i32) / 2 - bbox[1];
+                txt_layer.translate(ox, oy);
+
                 Ok(Val::LayerObj(Box::new(new_layer(
-                    LayerKind::Badge { text: label },
-                    surf,
+                    LayerKind::Group {
+                        children: vec![pill_bg, txt_layer],
+                        isolated: false,
+                    },
+                    TileSurface::new(1, 1),
                 ))))
             }
             other => Err(format!("Unknown function or macro '{other}'")),
@@ -2141,7 +2165,32 @@ impl<'a> EvalEnv<'a> {
         // Raster-mutating ops on a Group layer materialize the group's children into `layer.surface` first!
         let requires_raster_bake = !matches!(
             op,
-            "named" | "move" | "translate" | "place" | "below" | "above" | "beside" | "inside" | "opacity" | "blend" | "clip_to"
+            "named"
+                | "move"
+                | "translate"
+                | "place"
+                | "below"
+                | "above"
+                | "beside"
+                | "inside"
+                | "opacity"
+                | "fill_opacity"
+                | "blend"
+                | "clip_to"
+                | "clip_group"
+                | "knockout"
+                | "color_tag"
+                | "vmask"
+                | "fx_shadow"
+                | "fx_inner_shadow"
+                | "fx_outer_glow"
+                | "fx_inner_glow"
+                | "fx_stroke"
+                | "fx_color_overlay"
+                | "fx_pattern_overlay"
+                | "fx_grad_overlay"
+                | "fx_bevel"
+                | "fx_satin"
         );
         if requires_raster_bake && matches!(layer.kind, LayerKind::Group { .. }) {
             CanvasScene::bake_group_surface(&mut layer);
@@ -2324,11 +2373,15 @@ impl<'a> EvalEnv<'a> {
                     let [cur_bx, cur_by, _, _] = layer.canvas_bbox_with_doc(cw, ch);
                     let local_bx = cur_bx - layer.x;
                     let local_by = cur_by - layer.y;
-                    layer.x = target_x - local_bx;
-                    layer.y = target_y - local_by;
+                    let new_x = target_x - local_bx;
+                    let new_y = target_y - local_by;
+                    let dx = new_x - layer.x;
+                    let dy = new_y - layer.y;
+                    layer.translate_on_canvas(dx, dy, cw, ch);
                 } else {
-                    layer.x = target_x;
-                    layer.y = target_y;
+                    let dx = target_x - layer.x;
+                    let dy = target_y - layer.y;
+                    layer.translate_on_canvas(dx, dy, cw, ch);
                 }
             }
             "below" | "above" | "beside" | "inside" => {
@@ -2343,9 +2396,12 @@ impl<'a> EvalEnv<'a> {
                     args.num(1, "gap", 16.0)? as i32
                 };
                 let align = args.str_val(2, "align", "left")?;
+                let cw = self.scene.current.width;
+                let ch = self.scene.current.height;
                 let (px, py) = self.scene.resolve_layer_relative(&layer, &ref_name, op, gap, &align)?;
-                layer.x = px;
-                layer.y = py;
+                let dx = px - layer.x;
+                let dy = py - layer.y;
+                layer.translate_on_canvas(dx, dy, cw, ch);
             }
             "opacity" => {
                 layer.opacity = (args.req_num(0, "a")? as f32).clamp(0.0, 1.0);
@@ -2926,12 +2982,100 @@ impl<'a> EvalEnv<'a> {
             if let Some(ref mut meta) = layer.psd_meta {
                 meta.pattern_fill = None;
                 meta.pattern_user_mask = None;
+                meta.text_info = None;
             }
         }
         Ok(layer)
     }
 }
 
+
+fn resolve_postscript_font_name(raw_text: &str, requested_font: &str, bold: bool) -> String {
+    let trimmed = requested_font.trim();
+    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("cjk") && !trimmed.eq_ignore_ascii_case("sans") {
+        if let Some(stem) = Path::new(trimmed).file_stem().and_then(|s| s.to_str()) {
+            if !stem.is_empty() {
+                return stem.to_string();
+            }
+        }
+        return trimmed.to_string();
+    }
+    let has_non_ascii = raw_text.chars().any(|c| !c.is_ascii());
+    if has_non_ascii {
+        if bold {
+            "NotoSansCJKsc-Bold".to_string()
+        } else {
+            "NotoSansCJKsc-Regular".to_string()
+        }
+    } else if bold {
+        "NotoSans-Bold".to_string()
+    } else {
+        "NotoSans-Regular".to_string()
+    }
+}
+
+fn build_editable_psd_text_layer(
+    raw_text: &str,
+    font: &str,
+    size: f32,
+    weight: u16,
+    color: PremulRgba,
+    max_w: Option<f32>,
+    line_h: f32,
+    align: TextAlign,
+) -> Layer {
+    let rendered = render_text_block(raw_text, font, size, weight, color, max_w, line_h, align);
+    let bold = weight >= 600;
+    let ps_font = resolve_postscript_font_name(raw_text, font, bold);
+    let surf_w = f64::from(rendered.surface.width.max(1));
+    let surf_h = f64::from(rendered.surface.height.max(1));
+    let ascent = f64::from(size) * 0.82;
+
+    let (box_bounds, tx, ty) = if let Some(mw) = max_w {
+        let bw = f64::from(mw).max(surf_w);
+        let bh = surf_h.max(f64::from(size * line_h));
+        (Some([0.0, 0.0, bw, bh]), 0.0, 0.0)
+    } else {
+        let tx0 = match align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => surf_w * 0.5,
+            TextAlign::Right => surf_w,
+        };
+        (None, tx0, ascent)
+    };
+
+    let mut lyr = new_layer(
+        LayerKind::Text {
+            text: raw_text.to_string(),
+            lines: rendered.line_count,
+            font_size: size,
+        },
+        rendered.surface,
+    );
+    let mut meta = PsdLayerMeta::default();
+    meta.text_info = Some(PsdTextLayerInfo {
+        transform: [1.0, 0.0, 0.0, 1.0, tx, ty],
+        text: raw_text.to_string(),
+        anti_alias: true,
+        align,
+        box_bounds,
+        runs: vec![PsdTextStyleRun {
+            char_len: raw_text.chars().count().max(1),
+            font_name: ps_font,
+            font_size: size,
+            bold,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            fill_color: color,
+        }],
+        warp_style: Some("warpNone".to_string()),
+        warp_value: 0.0,
+        line_height_mult: line_h,
+    });
+    lyr.psd_meta = Some(Box::new(meta));
+    lyr
+}
 
 fn parse_rgb_triplet(opt: Option<&Val>) -> Result<[f32; 3], String> {
     match opt {
@@ -3492,6 +3636,72 @@ badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_ov
                 SPEC_PIPE_GBNF.contains(&format!("\"{pop}\"")),
                 "GBNF pipe-op rule missing '\"{pop}\"'"
             );
+        }
+    }
+
+    #[test]
+    fn strata_pipe_exports_editable_tysh_text_and_preserves_color_tagged_groups() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(640, 400, bg="#0b1020", safe=20, ppi=300)
+hero_folder = group([
+    badge_pill("ENGINE v0.9", bg="#0ea5e933", fg="#e0f2fe", stroke="#38bdf8", size=16, pad=(14, 6))
+      | place(40, 32)
+      | fx_outer_glow(blur=12, color="#38bdf866")
+      | named("顶部胶囊徽章"),
+    text("STRATA 可编辑文本测试", font="cjk", size=36, weight=700, color="#f8fafc")
+      | move(40, 96)
+      | named("主标题"),
+    text("支持 Photoshop / Photopea / GIMP 文本工具直接双击修改内容与字号。", font="cjk", size=18, weight=400, color="#cbd5e1", max_w=520, line_h=1.42)
+      | move(40, 156)
+      | named("多行段落说明")
+], isolated=false) | move(12, 8) | color_tag("red")
+"##;
+        eval_script(&mut scene, code, Path::new("."), true).expect("editable tysh script failed");
+        let psd_bytes = strata_core::encode_psd_bytes(&scene);
+        let doc = strata_core::decode_psd_bytes(&psd_bytes, Path::new("editable_text.psd"))
+            .expect("decode editable_text.psd");
+        assert_eq!(doc.layers.len(), 1, "Top-level color-tagged group must remain a native lsct Group!");
+        let top = &doc.layers[0];
+        assert_eq!(top.psd_meta.as_ref().map(|m| m.color_tag), Some(1));
+        match &top.kind {
+            LayerKind::Group { children, .. } => {
+                assert_eq!(children.len(), 3);
+                // Child 0: badge_pill sub-group containing [胶囊底框, 胶囊文字 (TySh)]
+                match &children[0].kind {
+                    LayerKind::Group { children: pill_ch, .. } => {
+                        assert_eq!(pill_ch.len(), 2);
+                        let badge_ti = pill_ch[1]
+                            .psd_meta
+                            .as_ref()
+                            .and_then(|m| m.text_info.as_ref())
+                            .expect("badge_pill text child must carry TySh");
+                        assert_eq!(badge_ti.text, "ENGINE v0.9");
+                        assert!(badge_ti.box_bounds.is_none());
+                    }
+                    other => panic!("Expected badge_pill to export as 2-layer Group, got {other:?}"),
+                }
+                // Child 1: Point Text ("主标题") with parent group offset (12, 8) applied -> tx == 52.0
+                let title_ti = children[1]
+                    .psd_meta
+                    .as_ref()
+                    .and_then(|m| m.text_info.as_ref())
+                    .expect("title layer must carry TySh");
+                assert_eq!(title_ti.text, "STRATA 可编辑文本测试");
+                assert!(title_ti.box_bounds.is_none());
+                assert!((title_ti.transform[4] - 52.0).abs() < 1e-3);
+                // Child 2: Paragraph Box Text ("多行段落说明") with BoxBounds & custom line_h
+                let body_ti = children[2]
+                    .psd_meta
+                    .as_ref()
+                    .and_then(|m| m.text_info.as_ref())
+                    .expect("paragraph layer must carry TySh");
+                assert!(body_ti.box_bounds.is_some());
+                assert!((body_ti.transform[4] - 52.0).abs() < 1e-3);
+                assert!((body_ti.transform[5] - 164.0).abs() < 1e-3);
+                assert!((body_ti.line_height_mult - 1.42).abs() < 0.02);
+            }
+            other => panic!("Expected unbaked Group, got {other:?}"),
         }
     }
 }

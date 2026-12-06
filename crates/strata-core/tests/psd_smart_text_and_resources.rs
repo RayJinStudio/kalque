@@ -82,6 +82,7 @@ fn psd_tysh_tdta_engine_data_and_txt2_affine_text_reconstruction_work() {
         ],
         warp_style: Some("warpNone".to_string()),
         warp_value: 0.0,
+        line_height_mult: 1.25,
     };
     let tysh_payload = encode_tysh_block(&tysh_info);
     let decoded_tysh = parse_tysh_block(&tysh_payload, true, false).expect("parse_tysh_block failed");

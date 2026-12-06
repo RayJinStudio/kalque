@@ -35,6 +35,8 @@ pub struct PsdTextLayerInfo {
     /// Optional warp style (`"warpNone"`, `"warpArc"`, etc.) & bend percentage.
     pub warp_style: Option<String>,
     pub warp_value: f64,
+    /// Line-height multiplier (`1.22` default auto-leading; custom `line_h` maps to ATE `Leading`).
+    pub line_height_mult: f32,
 }
 
 impl Default for PsdTextLayerInfo {
@@ -48,6 +50,7 @@ impl Default for PsdTextLayerInfo {
             runs: Vec::new(),
             warp_style: None,
             warp_value: 0.0,
+            line_height_mult: 1.22,
         }
     }
 }
@@ -106,7 +109,7 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
             weight,
             r.fill_color,
             max_box_w,
-            1.25,
+            info.line_height_mult.clamp(0.8, 4.0),
             info.align,
         );
         decorate_text_run(&mut out.surface, px_sz, r.underline, r.strikethrough, r.fill_color);

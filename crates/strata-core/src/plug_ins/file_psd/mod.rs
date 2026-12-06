@@ -2,6 +2,7 @@
 //! `psd_layer_res_load`, `psd_load`, `psd_export`, plus modular effects/pattern/text/smart-object units).
 
 pub mod psd;
+pub mod psd_ate_save;
 pub mod psd_channel_load;
 pub mod psd_descriptor;
 pub mod psd_export;

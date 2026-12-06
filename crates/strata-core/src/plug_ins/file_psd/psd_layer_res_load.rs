@@ -203,6 +203,25 @@ pub fn encode_curv_block(spec: &PsdCurvesSpec) -> Vec<u8> {
             out.extend_from_slice(&i_u16.to_be_bytes());
         }
     }
+    // Photoshop CS3+ `Crv ` v4 CurvesExtraMarker for full compatibility with Photoshop & psd-tools
+    let active_cnt = mask.count_ones();
+    out.extend_from_slice(b"Crv ");
+    out.extend_from_slice(&4_u16.to_be_bytes());
+    out.extend_from_slice(&active_cnt.to_be_bytes());
+    for i in 0..4 {
+        if (mask & (1_u32 << i)) == 0 {
+            continue;
+        }
+        let pts = &spec.curves[i];
+        out.extend_from_slice(&(i as u16).to_be_bytes());
+        out.extend_from_slice(&(pts.len() as u16).to_be_bytes());
+        for &(in_v, out_v) in pts {
+            let o_u16 = out_v.round().clamp(0.0, 255.0) as u16;
+            let i_u16 = in_v.round().clamp(0.0, 255.0) as u16;
+            out.extend_from_slice(&o_u16.to_be_bytes());
+            out.extend_from_slice(&i_u16.to_be_bytes());
+        }
+    }
     if out.len() % 4 != 0 {
         let pad = 4 - (out.len() % 4);
         out.resize(out.len() + pad, 0);

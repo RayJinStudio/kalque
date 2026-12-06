@@ -1,9 +1,10 @@
 //! Photoshop `TySh` (v6+) & `tySh` (v5) Type Tool layer resource parser & encoder (`load_resource_ltyp`),
-//! including `Txt2` / `EngineData` (`tdta`) multi-run font, color, tracking, and justification extraction.
+//! emitting full canonical Adobe Text Engine (`ATE`) `EngineData` (`tdta`) + `TxLr` + `warp` descriptors
+//! so exported text layers are 100% live-editable with the Type Tool in Photoshop, Photopea, and GIMP.
 
 use super::psd_util::{
-    decode_action_descriptor_endian, encode_action_descriptor, encode_tdta, parse_tdta,
-    read_f64_end, read_i16_end, read_i32_end, read_u16_end, ActionDescriptor, DescValue, TdtaNode,
+    decode_action_descriptor_endian, parse_tdta, read_f64_end, read_i16_end, read_i32_end,
+    read_u16_end, DescValue, TdtaNode,
 };
 use crate::app::operations::layer_modes::{PremulRgba, Srgb8};
 use crate::app::text::gimptextlayer::{PsdTextLayerInfo, PsdTextStyleRun};
@@ -25,7 +26,6 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
     }
 
     if !is_modern_tysh {
-        // Legacy PS 5.0 `"tySh"` (`PSD_LTYP_TYPE`): extract transform + best-effort font/string metadata
         return parse_legacy_tysh5(&bytes[50..], transform, ibm_pc);
     }
 
@@ -40,7 +40,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
 
     let mut warp_style = None;
     let mut warp_value = 0.0;
-    let mut box_bounds = None;
+    let mut fallback_rect_bounds = None;
 
     if pos + 6 <= bytes.len() {
         let _warp_ver = read_i16_end(&bytes[pos..pos + 2], ibm_pc);
@@ -54,7 +54,6 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
     }
 
     if pos + 16 <= bytes.len() {
-        // GIMP `psd-layer-res-load.c` lines 1498–1501 reads 4 `int32`s (or 4 `f64`s = 32 bytes in older specs)
         let rem = bytes.len() - pos;
         if rem >= 32 {
             let l = read_f64_end(&bytes[pos..pos + 8], ibm_pc);
@@ -62,49 +61,60 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
             let r = read_f64_end(&bytes[pos + 16..pos + 24], ibm_pc);
             let b = read_f64_end(&bytes[pos + 24..pos + 32], ibm_pc);
             if r > l && b > t && l.abs() < 1e7 && r.abs() < 1e7 {
-                box_bounds = Some([l, t, r, b]);
+                fallback_rect_bounds = Some([l, t, r, b]);
             }
         } else {
             let l = f64::from(read_i32_end(&bytes[pos..pos + 4], ibm_pc));
             let t = f64::from(read_i32_end(&bytes[pos + 4..pos + 8], ibm_pc));
             let r = f64::from(read_i32_end(&bytes[pos + 8..pos + 12], ibm_pc));
             let b = f64::from(read_i32_end(&bytes[pos + 12..pos + 16], ibm_pc));
-            if r > l && b > t {
-                box_bounds = Some([l, t, r, b]);
+            if r > l && b > t && l == 0.0 && t == 0.0 {
+                fallback_rect_bounds = Some([l, t, r, b]);
             }
         }
     }
 
-    // Extract `"Txt "`, `"AntA"`, `"bounds"`, and `"EngineData"` (`get_text_layer` in `psd-load.c` lines 4517–4558)
     let raw_txt = match text_desc.get("Txt ") {
         Some(DescValue::Text(s)) => s.clone(),
         _ => String::new(),
     };
     let text = raw_txt.replace("\r\n", "\n").replace('\r', "\n");
 
-    let anti_alias = match text_desc.get_enum_val("AntA") {
-        Some("Anno") => false,
-        _ => true,
-    };
+    let anti_alias = !matches!(text_desc.get_enum_val("AntA"), Some("Anno"));
 
-    if box_bounds.is_none() {
+    let mut runs = Vec::new();
+    let mut align = TextAlign::Left;
+    let mut box_bounds = None;
+    let mut explicit_shape_type: Option<i32> = None;
+    let mut line_height_mult = 1.22_f32;
+
+    if let Some(DescValue::RawData(tdta_bytes)) = text_desc.get("EngineData") {
+        if let Ok(tdta_root) = parse_tdta(tdta_bytes) {
+            extract_engine_data_styles(
+                &tdta_root,
+                &text,
+                &mut runs,
+                &mut align,
+                &mut box_bounds,
+                &mut explicit_shape_type,
+                &mut line_height_mult,
+            );
+        }
+    }
+
+    // Only fall back to `bounds` or trailing rect if `EngineData` did not explicitly declare `ShapeType == 0` (Point Text)!
+    if box_bounds.is_none() && explicit_shape_type != Some(0) {
         if let Some(b_obj) = text_desc.get_objc("bounds") {
             let l = b_obj.get_f64("Left", 0.0);
             let t = b_obj.get_f64("Top ", 0.0);
             let r = b_obj.get_f64("Rght", 0.0);
             let b = b_obj.get_f64("Btom", 0.0);
-            if r > l && b > t {
+            if r > l && b > t && t >= 0.0 {
                 box_bounds = Some([l, t, r, b]);
             }
         }
-    }
-
-    let mut runs = Vec::new();
-    let mut align = TextAlign::Left;
-
-    if let Some(DescValue::RawData(tdta_bytes)) = text_desc.get("EngineData") {
-        if let Ok(tdta_root) = parse_tdta(tdta_bytes) {
-            extract_engine_data_styles(&tdta_root, &text, &mut runs, &mut align, &mut box_bounds);
+        if box_bounds.is_none() {
+            box_bounds = fallback_rect_bounds;
         }
     }
 
@@ -130,6 +140,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
         runs,
         warp_style,
         warp_value,
+        line_height_mult,
     })
 }
 
@@ -149,8 +160,8 @@ fn parse_legacy_tysh5(
             if pos + 3 > tail.len() {
                 break;
             }
-            pos += 2; // mark
-            pos += 4.min(tail.len().saturating_sub(pos)); // fontType
+            pos += 2;
+            pos += 4.min(tail.len().saturating_sub(pos));
             for s_idx in 0..4 {
                 if pos >= tail.len() {
                     break;
@@ -201,25 +212,28 @@ fn parse_legacy_tysh5(
         }],
         warp_style: None,
         warp_value: 0.0,
+        line_height_mult: 1.22,
     })
 }
 
-/// Extract `FontSet`, `StyleRun` (`RunArray` + `RunLengthArray`), `ParagraphRun` (`Justification`),
-/// and `Rendered -> Shapes -> WritingDirection / BoxBounds` 1-to-1 with GIMP `psd-load.c` lines 2035–2255!
+/// Extract `FontSet`, `StyleRun`, `ParagraphRun`, and `Rendered -> Shapes -> ShapeType / BoxBounds`
+/// 1-to-1 with GIMP `psd-load.c` lines 2035–2255 and Adobe ATE `EngineData`.
 fn extract_engine_data_styles(
     root: &TdtaNode,
     full_text: &str,
     runs_out: &mut Vec<PsdTextStyleRun>,
     align_out: &mut TextAlign,
     box_bounds_out: &mut Option<[f64; 4]>,
+    shape_type_out: &mut Option<i32>,
+    line_height_mult_out: &mut f32,
 ) {
-    // 1. `ResourceDict -> FontSet -> [ << /Name (...) >> ]` (`get_font_name_list`)
     let mut font_names: Vec<String> = Vec::new();
-    if let Some(font_set) = root
+    let font_set_opt = root
         .get("ResourceDict")
         .and_then(|d| d.get("FontSet"))
-        .and_then(TdtaNode::as_slice)
-    {
+        .or_else(|| root.get("DocumentResources").and_then(|d| d.get("FontSet")))
+        .and_then(TdtaNode::as_slice);
+    if let Some(font_set) = font_set_opt {
         for item in font_set {
             let name = item
                 .get("Name")
@@ -232,7 +246,6 @@ fn extract_engine_data_styles(
 
     let engine_dict = root.get("EngineDict").unwrap_or(root);
 
-    // 2. `EngineDict -> ParagraphRun -> RunArray -> [0] -> ParagraphSheet -> Properties -> Justification`
     if let Some(para_runs) = engine_dict
         .get("ParagraphRun")
         .and_then(|p| p.get("RunArray"))
@@ -254,16 +267,27 @@ fn extract_engine_data_styles(
         }
     }
 
-    // Optional paragraph box size inside `EngineDict -> Rendered -> Shapes -> Children -> [0] -> BoxBounds`
-    if box_bounds_out.is_none() {
-        if let Some(children) = engine_dict
-            .get("Rendered")
-            .and_then(|r| r.get("Shapes"))
-            .and_then(|s| s.get("Children"))
-            .and_then(TdtaNode::as_slice)
-        {
-            if let Some(first_shape) = children.first() {
-                if let Some(bb) = first_shape.get("BoxBounds").and_then(TdtaNode::as_slice) {
+    if let Some(children) = engine_dict
+        .get("Rendered")
+        .and_then(|r| r.get("Shapes"))
+        .and_then(|s| s.get("Children"))
+        .and_then(TdtaNode::as_slice)
+    {
+        if let Some(first_shape) = children.first() {
+            let ps_cookie = first_shape.get("Cookie").and_then(|c| c.get("Photoshop"));
+            if let Some(st) = ps_cookie
+                .and_then(|p| p.get("ShapeType"))
+                .or_else(|| first_shape.get("ShapeType"))
+                .and_then(TdtaNode::as_f64)
+            {
+                *shape_type_out = Some(st.round() as i32);
+            }
+            if *shape_type_out != Some(0) && box_bounds_out.is_none() {
+                let bb_opt = ps_cookie
+                    .and_then(|p| p.get("BoxBounds"))
+                    .or_else(|| first_shape.get("BoxBounds"))
+                    .and_then(TdtaNode::as_slice);
+                if let Some(bb) = bb_opt {
                     if bb.len() >= 4 {
                         let l = bb[0].as_f64().unwrap_or(0.0);
                         let t = bb[1].as_f64().unwrap_or(0.0);
@@ -278,8 +302,7 @@ fn extract_engine_data_styles(
         }
     }
 
-    // 3. `EngineDict -> StyleRun -> RunLengthArray` (`get_font_sections_list`)
-    let run_lengths: Vec<usize> = engine_dict
+    let raw_run_lengths: Vec<usize> = engine_dict
         .get("StyleRun")
         .and_then(|sr| sr.get("RunLengthArray"))
         .and_then(TdtaNode::as_slice)
@@ -290,13 +313,32 @@ fn extract_engine_data_styles(
         })
         .unwrap_or_default();
 
-    // 4. `EngineDict -> StyleRun -> RunArray` (`get_font_info_list`, `psd-load.c` lines 2076–2218)
+    // Map UTF-16 code unit run lengths (which include trailing `\r` in `Editor.Text`) back to Unicode scalar `char_len`!
+    let chars: Vec<char> = full_text.chars().collect();
+    let total_chars = chars.len();
+    let mut char_run_lengths = Vec::with_capacity(raw_run_lengths.len());
+    let mut char_cursor = 0_usize;
+    for (ri, &u16_target) in raw_run_lengths.iter().enumerate() {
+        if ri + 1 == raw_run_lengths.len() {
+            // Final run absorbs remaining chars (stripping ATE's trailing `\r` unit automatically)
+            char_run_lengths.push(total_chars.saturating_sub(char_cursor));
+            char_cursor = total_chars;
+        } else {
+            let mut u16_acc = 0_usize;
+            let start_c = char_cursor;
+            while char_cursor < total_chars && u16_acc < u16_target {
+                u16_acc += chars[char_cursor].len_utf16();
+                char_cursor += 1;
+            }
+            char_run_lengths.push(char_cursor - start_c);
+        }
+    }
+
     if let Some(run_arr) = engine_dict
         .get("StyleRun")
         .and_then(|sr| sr.get("RunArray"))
         .and_then(TdtaNode::as_slice)
     {
-        let total_chars = full_text.chars().count();
         for (idx, item) in run_arr.iter().enumerate() {
             let Some(ss_data) = item
                 .get("StyleSheet")
@@ -317,22 +359,35 @@ fn extract_engine_data_styles(
                 .get("FontSize")
                 .and_then(TdtaNode::as_f64)
                 .unwrap_or(24.0) as f32;
+
+            if idx == 0 && font_size > 1.0 {
+                let auto_lead = ss_data
+                    .get("AutoLeading")
+                    .and_then(TdtaNode::as_bool)
+                    .unwrap_or(true);
+                if !auto_lead {
+                    if let Some(lead) = ss_data.get("Leading").and_then(TdtaNode::as_f64) {
+                        if lead > 1.0 {
+                            *line_height_mult_out = ((lead as f32) / font_size).clamp(0.8, 4.0);
+                        }
+                    }
+                }
+            }
+
             let mut bold = ss_data
                 .get("FauxBold")
                 .and_then(TdtaNode::as_bool)
                 .unwrap_or(false);
-            if font_name.to_ascii_lowercase().contains("bold")
-                || font_name.to_ascii_lowercase().contains("heavy")
-                || font_name.to_ascii_lowercase().contains("black")
-            {
+            let fn_low = font_name.to_ascii_lowercase();
+            if fn_low.contains("bold") || fn_low.contains("heavy") || fn_low.contains("black") {
                 bold = true;
             }
             let italic = ss_data
                 .get("FauxItalic")
                 .and_then(TdtaNode::as_bool)
                 .unwrap_or(false)
-                || font_name.to_ascii_lowercase().contains("italic")
-                || font_name.to_ascii_lowercase().contains("oblique");
+                || fn_low.contains("italic")
+                || fn_low.contains("oblique");
             let underline = ss_data
                 .get("Underline")
                 .and_then(TdtaNode::as_bool)
@@ -342,7 +397,6 @@ fn extract_engine_data_styles(
                 .and_then(TdtaNode::as_bool)
                 .unwrap_or(false);
 
-            // In `EngineData`, `FillColor -> Values` is `[A, R, G, B]` in `0.0..=1.0` (`psd-load.c` line 2186: `j = 1..count` -> `fg_color[j-1]`)!
             let mut fill_color = Srgb8([0, 0, 0, 255]).to_premul_linear();
             if let Some(vals) = ss_data
                 .get("FillColor")
@@ -363,7 +417,11 @@ fn extract_engine_data_styles(
                 }
             }
 
-            let char_len = run_lengths.get(idx).copied().unwrap_or(total_chars);
+            let char_len = char_run_lengths
+                .get(idx)
+                .copied()
+                .filter(|&c| c > 0)
+                .unwrap_or_else(|| total_chars.max(1));
             runs_out.push(PsdTextStyleRun {
                 char_len,
                 font_name,
@@ -378,141 +436,5 @@ fn extract_engine_data_styles(
     }
 }
 
-/// Encode `PsdTextLayerInfo` back into a binary `"TySh"` layer resource payload for lossless `.psd` round-trip!
-pub fn encode_tysh_block(info: &PsdTextLayerInfo) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&1_i16.to_be_bytes()); // version = 1
-    for &t in &info.transform {
-        out.extend_from_slice(&t.to_be_bytes());
-    }
-    out.extend_from_slice(&50_i16.to_be_bytes()); // text descriptor version = 50
-    out.extend_from_slice(&16_i32.to_be_bytes()); // ActionDescriptor version = 16
 
-    // Build `EngineData` `TdtaNode`
-    let mut font_set = Vec::new();
-    let mut run_array = Vec::new();
-    let mut run_lengths = Vec::new();
-    let runs: Vec<PsdTextStyleRun> = if info.runs.is_empty() {
-        vec![PsdTextStyleRun {
-            char_len: info.text.chars().count().max(1),
-            font_name: "NotoSans-Regular".to_string(),
-            font_size: 24.0,
-            bold: false,
-            italic: false,
-            underline: false,
-            strikethrough: false,
-            fill_color: Srgb8([255, 255, 255, 255]).to_premul_linear(),
-        }]
-    } else {
-        info.runs.clone()
-    };
-
-    for (idx, r) in runs.iter().enumerate() {
-        font_set.push(TdtaNode::Dict(vec![(
-            "Name".to_string(),
-            TdtaNode::String(r.font_name.clone()),
-        )]));
-        let srgb = r.fill_color.to_srgb8_dithered(0, 0).0;
-        let fill_vals = TdtaNode::Array(vec![
-            TdtaNode::Number(f64::from(srgb[3]) / 255.0),
-            TdtaNode::Number(f64::from(srgb[0]) / 255.0),
-            TdtaNode::Number(f64::from(srgb[1]) / 255.0),
-            TdtaNode::Number(f64::from(srgb[2]) / 255.0),
-        ]);
-        let ss_data = TdtaNode::Dict(vec![
-            ("Font".to_string(), TdtaNode::Number(idx as f64)),
-            ("FontSize".to_string(), TdtaNode::Number(f64::from(r.font_size))),
-            ("FauxBold".to_string(), TdtaNode::Bool(r.bold)),
-            ("FauxItalic".to_string(), TdtaNode::Bool(r.italic)),
-            ("Underline".to_string(), TdtaNode::Bool(r.underline)),
-            ("Strikethrough".to_string(), TdtaNode::Bool(r.strikethrough)),
-            (
-                "FillColor".to_string(),
-                TdtaNode::Dict(vec![("Values".to_string(), fill_vals)]),
-            ),
-        ]);
-        run_array.push(TdtaNode::Dict(vec![(
-            "StyleSheet".to_string(),
-            TdtaNode::Dict(vec![("StyleSheetData".to_string(), ss_data)]),
-        )]));
-        run_lengths.push(TdtaNode::Number(r.char_len.max(1) as f64));
-    }
-
-    let just_code = match info.align {
-        TextAlign::Left => 0.0,
-        TextAlign::Right => 1.0,
-        TextAlign::Center => 2.0,
-    };
-    let para_run = TdtaNode::Dict(vec![(
-        "RunArray".to_string(),
-        TdtaNode::Array(vec![TdtaNode::Dict(vec![(
-            "ParagraphSheet".to_string(),
-            TdtaNode::Dict(vec![(
-                "Properties".to_string(),
-                TdtaNode::Dict(vec![("Justification".to_string(), TdtaNode::Number(just_code))]),
-            )]),
-        )])]),
-    )]);
-
-    let tdta_tree = TdtaNode::Dict(vec![
-        (
-            "EngineDict".to_string(),
-            TdtaNode::Dict(vec![
-                (
-                    "StyleRun".to_string(),
-                    TdtaNode::Dict(vec![
-                        ("RunArray".to_string(), TdtaNode::Array(run_array)),
-                        ("RunLengthArray".to_string(), TdtaNode::Array(run_lengths)),
-                    ]),
-                ),
-                ("ParagraphRun".to_string(), para_run),
-            ]),
-        ),
-        (
-            "ResourceDict".to_string(),
-            TdtaNode::Dict(vec![("FontSet".to_string(), TdtaNode::Array(font_set))]),
-        ),
-    ]);
-    let tdta_bytes = encode_tdta(&tdta_tree);
-
-    let mut text_desc = ActionDescriptor::new("TxLr");
-    text_desc.push("Txt ", DescValue::Text(info.text.replace('\n', "\r")));
-    text_desc.push(
-        "AntA",
-        DescValue::Enum {
-            type_id: "Annt".to_string(),
-            value: if info.anti_alias {
-                "AnCr".to_string()
-            } else {
-                "Anno".to_string()
-            },
-        },
-    );
-    text_desc.push("EngineData", DescValue::RawData(tdta_bytes));
-    out.extend_from_slice(&encode_action_descriptor(&text_desc));
-
-    // Warp descriptor
-    out.extend_from_slice(&1_i16.to_be_bytes());
-    out.extend_from_slice(&16_i32.to_be_bytes());
-    let mut warp_desc = ActionDescriptor::new("warp");
-    warp_desc.push(
-        "warpStyle",
-        DescValue::Enum {
-            type_id: "warpStyle".to_string(),
-            value: info
-                .warp_style
-                .clone()
-                .unwrap_or_else(|| "warpNone".to_string()),
-        },
-    );
-    warp_desc.push("warpValue", DescValue::Doub(info.warp_value));
-    out.extend_from_slice(&encode_action_descriptor(&warp_desc));
-
-    let [l, t, r, b] = info.box_bounds.unwrap_or([0.0, 0.0, 0.0, 0.0]);
-    out.extend_from_slice(&(l.round() as i32).to_be_bytes());
-    out.extend_from_slice(&(t.round() as i32).to_be_bytes());
-    out.extend_from_slice(&(r.round() as i32).to_be_bytes());
-    out.extend_from_slice(&(b.round() as i32).to_be_bytes());
-    out
-}
-
+pub use super::psd_ate_save::{encode_tysh_block, encode_tysh_block_with_bounds};
