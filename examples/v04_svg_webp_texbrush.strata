@@ -1,0 +1,37 @@
+# Strata v0.4.0 Showcase: W3C SVG Vector Import, Tangent-Following Custom Texture Brush, WebP & PackBits RLE PSD
+canvas(1200, 675, bg="#070b14", safe=48)
+
+# 1. Atmospheric studio backdrop with wet smudge aurora & soft radial vignette
+bg = layer(1200, 675, fill="#070b14")
+  | stroke(spline([(540, 580), (830, 360), (1120, 140)]), brush=brush(r=165, hard=0.08), color="#1d4ed888")
+  | smudge(spline([(560, 560), (850, 340), (1100, 160)]), brush=brush(r=95, hard=0.15), rate=0.82, flow=0.35, color="#38bdf8")
+  | blur(14)
+  | vignette(amount=0.35, soft=0.55)
+
+# 2. Custom tangent-following texture brush (`brush_tex`) stamped directly from an SVG vector tip!
+_spark_tip = brush_tex("spark_badge.svg", r=22, spacing=0.52, follow=true, alpha_mask=false, jitter=0.04, seed=7)
+ribbon_glow = layer(1200, 675)
+  | stroke(spline([(610, 545), (780, 430), (920, 250), (1110, 155)]), brush=brush(r=26, hard=0.12), color="#38bdf855", taper=(0.25, 0.25))
+ribbon_stamps = layer(1200, 675)
+  | stroke(spline([(610, 545), (780, 430), (920, 250), (1110, 155)]), brush=_spark_tip, taper=(0.30, 0.25))
+  | shadow(blur=18, dy=8, color="#020617aa")
+
+# 3. Right showcase card with high-DPI SVG rasterization (`open("spark_badge.svg", w=136)`) + Clipping Mask
+feature_card = group([
+  rect(420, 330, radius=28, fill="#0f172a", stroke="#1e293b", sw=2) | named("card_base") | place(0, 0),
+  gradient("linear", w=420, h=140, from=(0, 0), to=(420, 140), stops=[(0, "#1e3a8acc"), (1, "#0f172a00")]) | place(0, 0) | clip_to("card_base"),
+  open("spark_badge.svg", w=136) | place(142, 24) | shadow(blur=20, dy=10),
+  text("SVG + WebP + RLE PSD", size=24, weight=700, color="#f8fafc", max_w=420, align="center") | place(98, 198),
+  text("npx zero-install WASM · GIMP .gbr brushes", size=16, color="#94a3b8", max_w=420, align="center") | place(64, 240),
+  badge_pill("PACKBITS RLE 10x SMALLER", size=13, color="#34d399", bg="#064e3b99") | place(122, 276)
+], isolated=true)
+  | place(at=anchor("right_safe"), dx=-16, dy=20)
+  | shadow(blur=32, dy=18)
+
+# 4. Left editorial typography stack (100% relational placement, WCAG AAA contrast)
+tag = badge_pill("STRATA v0.4 · PURE RUST + WASM", size=15) | place(at=anchor("top_left_safe"), dy=28)
+hero_h1 = text("矢量与纹理笔刷，\n零依赖随处运行。", size=54, weight=700, color="#f8fafc", max_w=560) | below(tag, gap=24)
+hero_sub = text("原生接入 WebP 无损读写、W3C SVG 任意分辨率光栅化、切线跟随图像笔刷头与 Photoshop PackBits RLE 压缩。", size=20, color="#cbd5e1", max_w=540) | below(hero_h1, gap=20)
+
+stat_1 = badge_pill("WebP & SVG Native", size=15, color="#38bdf8", bg="#0c4a6e88") | below(hero_sub, gap=32)
+stat_2 = badge_pill("npx strata-mcp", size=15, color="#a78bfa", bg="#3b076488") | beside(stat_1, gap=14, align="center")

@@ -1,6 +1,7 @@
-//! Multi-format exporters: sRGB PNG, JPEG (`.jpg`/`.jpeg`), Adobe Photoshop Layered `.psd` (`8BPS`), and Vector `.svg`.
+//! Multi-format exporters: PNG, JPEG, Lossless WebP (`.webp`), PackBits RLE Adobe `.psd` (`8BPS`), GIMP `.gbr`, and `.svg`.
 
 use crate::scene::{union_children_bbox, CanvasScene, Layer, LayerKind};
+use crate::shapes::encode_gbr_v2_bytes;
 use crate::tile::TileSurface;
 use std::path::Path;
 
@@ -62,6 +63,113 @@ pub fn encode_jpeg_bytes(surf: &TileSurface, quality: u8) -> Result<Vec<u8>, Str
     Ok(buf)
 }
 
+/// Encode a `TileSurface` to lossless RGBA8 WebP (`.webp`) bytes in pure Rust (`image-webp`).
+pub fn encode_webp_bytes(surf: &TileSurface) -> Result<Vec<u8>, String> {
+    let w = surf.width;
+    let h = surf.height;
+    let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let srgb = surf.get(x as i32, y as i32).to_srgb8_dithered(x, y);
+            rgba.extend_from_slice(&srgb.0);
+        }
+    }
+    let mut buf = Vec::new();
+    let encoder = image_webp::WebPEncoder::new(&mut buf);
+    encoder
+        .encode(&rgba, w, h, image_webp::ColorType::Rgba8)
+        .map_err(|e| format!("WebP encode error: {e}"))?;
+    Ok(buf)
+}
+
+/// Apple / Adobe Photoshop PackBits RLE scanline encoder (`compression = 1`).
+pub fn packbits_encode_row(row: &[u8]) -> Vec<u8> {
+    let n = row.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(n + (n / 128) + 2);
+    let mut i = 0;
+    while i < n {
+        // Check for a run of >= 3 identical bytes (or 2 at end)
+        let b = row[i];
+        let mut run = 1;
+        while i + run < n && row[i + run] == b && run < 128 {
+            run += 1;
+        }
+        if run >= 3 || (run == 2 && i + 2 == n) {
+            // Header = -(run - 1) as i8 => 257 - run as u8
+            out.push((257 - run) as u8);
+            out.push(b);
+            i += run;
+        } else {
+            // Collect literal run up to 128 bytes, stopping before any 3-byte repeat run
+            let lit_start = i;
+            let mut lit_len = 0;
+            while i < n && lit_len < 128 {
+                if i + 2 < n && row[i] == row[i + 1] && row[i] == row[i + 2] {
+                    break;
+                }
+                i += 1;
+                lit_len += 1;
+            }
+            out.push((lit_len - 1) as u8);
+            out.extend_from_slice(&row[lit_start..lit_start + lit_len]);
+        }
+    }
+    out
+}
+
+/// PackBits RLE scanline decoder (used for PSD verification tests).
+pub fn packbits_decode_row(encoded: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(expected_len);
+    let mut i = 0;
+    while i < encoded.len() {
+        let hdr = encoded[i] as i8;
+        i += 1;
+        if hdr >= 0 {
+            let count = (hdr as usize) + 1;
+            if i + count > encoded.len() {
+                return Err("Truncated PackBits literal run".to_string());
+            }
+            out.extend_from_slice(&encoded[i..i + count]);
+            i += count;
+        } else if hdr != -128 {
+            let count = (1 - isize::from(hdr)) as usize;
+            if i >= encoded.len() {
+                return Err("Truncated PackBits repeat byte".to_string());
+            }
+            let val = encoded[i];
+            i += 1;
+            out.resize(out.len() + count, val);
+        }
+    }
+    Ok(out)
+}
+
+fn encode_psd_rle_channel(plane: &[u8], width: usize, height: usize) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return 0_u16.to_be_bytes().to_vec(); // compression = 0 (empty)
+    }
+    let mut rows: Vec<Vec<u8>> = Vec::with_capacity(height);
+    let mut total_payload = 0_usize;
+    for y in 0..height {
+        let slice = &plane[y * width..(y + 1) * width];
+        let rle = packbits_encode_row(slice);
+        total_payload += rle.len();
+        rows.push(rle);
+    }
+    let mut blob = Vec::with_capacity(2 + height * 2 + total_payload);
+    blob.extend_from_slice(&1_u16.to_be_bytes()); // compression = 1 (PackBits RLE!)
+    for r in &rows {
+        blob.extend_from_slice(&(r.len() as u16).to_be_bytes());
+    }
+    for r in &rows {
+        blob.extend_from_slice(r);
+    }
+    blob
+}
+
 fn flatten_psd_layers(layers: &[Layer], ox: i32, oy: i32, out: &mut Vec<Layer>) {
     for l in layers {
         if l.is_helper {
@@ -89,7 +197,7 @@ fn flatten_psd_layers(layers: &[Layer], ox: i32, oy: i32, out: &mut Vec<Layer>) 
     }
 }
 
-/// Encode a multi-layer Adobe Photoshop `.psd` file (`8BPS` v1) preserving layer names, clipping flags (`clip_to`), blend modes, opacity, and RGBA channels.
+/// Encode a PackBits RLE-compressed multi-layer Adobe Photoshop `.psd` file (`8BPS` v1).
 pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     let st = &scene.current;
     let cw = st.width;
@@ -123,7 +231,28 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
         let y1 = (layer.y + layer.surface.height as i32).clamp(y0, ch as i32);
         let lw = (x1 - x0).max(0) as usize;
         let lh = (y1 - y0).max(0) as usize;
-        let ch_byte_len = (2 + lw * lh) as u32;
+
+        let mut r_raw = Vec::with_capacity(lw * lh);
+        let mut g_raw = Vec::with_capacity(lw * lh);
+        let mut b_raw = Vec::with_capacity(lw * lh);
+        let mut a_raw = Vec::with_capacity(lw * lh);
+        for gy in y0..y1 {
+            for gx in x0..x1 {
+                let srgb = layer
+                    .surface
+                    .get(gx - layer.x, gy - layer.y)
+                    .to_srgb8_dithered(gx as usize, gy as usize);
+                r_raw.push(srgb.0[0]);
+                g_raw.push(srgb.0[1]);
+                b_raw.push(srgb.0[2]);
+                a_raw.push(srgb.0[3]);
+            }
+        }
+
+        let r_rle = encode_psd_rle_channel(&r_raw, lw, lh);
+        let g_rle = encode_psd_rle_channel(&g_raw, lw, lh);
+        let b_rle = encode_psd_rle_channel(&b_raw, lw, lh);
+        let a_rle = encode_psd_rle_channel(&a_raw, lw, lh);
 
         layer_info.extend_from_slice(&y0.to_be_bytes());
         layer_info.extend_from_slice(&x0.to_be_bytes());
@@ -131,16 +260,15 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
         layer_info.extend_from_slice(&x1.to_be_bytes());
 
         layer_info.extend_from_slice(&4_u16.to_be_bytes());
-        for ch_id in [0_i16, 1, 2, -1] {
+        for (ch_id, blob) in [(0_i16, &r_rle), (1, &g_rle), (2, &b_rle), (-1, &a_rle)] {
             layer_info.extend_from_slice(&ch_id.to_be_bytes());
-            layer_info.extend_from_slice(&ch_byte_len.to_be_bytes());
+            layer_info.extend_from_slice(&(blob.len() as u32).to_be_bytes());
         }
 
         layer_info.extend_from_slice(b"8BIM");
         layer_info.extend_from_slice(layer.blend_mode.psd_key());
         let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         layer_info.push(op_u8);
-        // PSD clipping byte: 0 = base, 1 = non-base (clipping mask!)
         let clip_byte: u8 = if layer.clip_to.is_some() { 1 } else { 0 };
         layer_info.push(clip_byte);
         let flags: u8 = if layer.visible { 0 } else { 0x02 };
@@ -165,27 +293,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
         layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
         layer_info.extend_from_slice(&extra);
 
-        let mut r_ch = Vec::with_capacity(2 + lw * lh);
-        let mut g_ch = Vec::with_capacity(2 + lw * lh);
-        let mut b_ch = Vec::with_capacity(2 + lw * lh);
-        let mut a_ch = Vec::with_capacity(2 + lw * lh);
-        r_ch.extend_from_slice(&0_u16.to_be_bytes());
-        g_ch.extend_from_slice(&0_u16.to_be_bytes());
-        b_ch.extend_from_slice(&0_u16.to_be_bytes());
-        a_ch.extend_from_slice(&0_u16.to_be_bytes());
-        for gy in y0..y1 {
-            for gx in x0..x1 {
-                let srgb = layer
-                    .surface
-                    .get(gx - layer.x, gy - layer.y)
-                    .to_srgb8_dithered(gx as usize, gy as usize);
-                r_ch.push(srgb.0[0]);
-                g_ch.push(srgb.0[1]);
-                b_ch.push(srgb.0[2]);
-                a_ch.push(srgb.0[3]);
-            }
-        }
-        channel_blobs.push([r_ch, g_ch, b_ch, a_ch]);
+        channel_blobs.push([r_rle, g_rle, b_rle, a_rle]);
     }
 
     for planes in &channel_blobs {
@@ -206,15 +314,17 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     out.extend_from_slice(&(lmi_section.len() as u32).to_be_bytes());
     out.extend_from_slice(&lmi_section);
 
+    // 5. Merged Image Data Section — PackBits RLE (`compression = 1`) across all 4 channels!
     let flat = scene.flatten();
-    out.extend_from_slice(&0_u16.to_be_bytes());
-    let npix = (cw as usize) * (ch as usize);
+    let w_usize = cw as usize;
+    let h_usize = ch as usize;
+    let npix = w_usize * h_usize;
     let mut r_all = Vec::with_capacity(npix);
     let mut g_all = Vec::with_capacity(npix);
     let mut b_all = Vec::with_capacity(npix);
     let mut a_all = Vec::with_capacity(npix);
-    for y in 0..ch as usize {
-        for x in 0..cw as usize {
+    for y in 0..h_usize {
+        for x in 0..w_usize {
             let c = flat.get(x as i32, y as i32).to_srgb8_dithered(x, y);
             r_all.push(c.0[0]);
             g_all.push(c.0[1]);
@@ -222,10 +332,20 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
             a_all.push(c.0[3]);
         }
     }
-    out.extend_from_slice(&r_all);
-    out.extend_from_slice(&g_all);
-    out.extend_from_slice(&b_all);
-    out.extend_from_slice(&a_all);
+
+    out.extend_from_slice(&1_u16.to_be_bytes()); // Compression = 1 (PackBits RLE)
+    let mut all_rle_rows: Vec<Vec<u8>> = Vec::with_capacity(h_usize * 4);
+    for plane in [&r_all, &g_all, &b_all, &a_all] {
+        for y in 0..h_usize {
+            all_rle_rows.push(packbits_encode_row(&plane[y * w_usize..(y + 1) * w_usize]));
+        }
+    }
+    for row in &all_rle_rows {
+        out.extend_from_slice(&(row.len() as u16).to_be_bytes());
+    }
+    for row in &all_rle_rows {
+        out.extend_from_slice(row);
+    }
     out
 }
 
@@ -278,7 +398,49 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Export scene to disk by extension (`.png`, `.jpg`/`.jpeg`, `.psd`, `.svg`).
+/// Export scene in memory by format extension (`png`, `jpg`/`jpeg`, `webp`, `psd`, `svg`, `gbr`).
+pub fn encode_scene_by_ext(
+    scene: &CanvasScene,
+    ext: &str,
+    annotate: bool,
+    jpeg_quality: u8,
+) -> Result<(Vec<u8>, Option<&'static str>), String> {
+    let low = ext.trim_start_matches('.').to_ascii_lowercase();
+    match low.as_str() {
+        "png" => {
+            let surf = if annotate {
+                crate::lint::render_annotated_preview(scene)
+            } else {
+                scene.flatten()
+            };
+            Ok((encode_png_bytes(&surf)?, Some("image/png")))
+        }
+        "jpg" | "jpeg" => {
+            let surf = if annotate {
+                crate::lint::render_annotated_preview(scene)
+            } else {
+                scene.flatten()
+            };
+            Ok((encode_jpeg_bytes(&surf, jpeg_quality)?, Some("image/jpeg")))
+        }
+        "webp" => {
+            let surf = if annotate {
+                crate::lint::render_annotated_preview(scene)
+            } else {
+                scene.flatten()
+            };
+            Ok((encode_webp_bytes(&surf)?, Some("image/webp")))
+        }
+        "psd" => Ok((encode_psd_bytes(scene), None)),
+        "svg" => Ok((encode_svg_blueprint(scene).into_bytes(), None)),
+        "gbr" => Ok((encode_gbr_v2_bytes(&scene.flatten(), "StrataBrush", 15), None)),
+        _ => Err(format!(
+            "Unsupported export extension '.{low}'. Supported: .png, .jpg/.jpeg, .webp, .psd, .svg, .gbr"
+        )),
+    }
+}
+
+/// Export scene to disk by extension (`.png`, `.jpg`/`.jpeg`, `.webp`, `.psd`, `.svg`, `.gbr`).
 pub fn write_export_path(
     scene: &CanvasScene,
     path: &Path,
@@ -294,63 +456,11 @@ pub fn write_export_path(
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "png" => {
-            let surf = if annotate {
-                crate::lint::render_annotated_preview(scene)
-            } else {
-                scene.flatten()
-            };
-            let bytes = encode_png_bytes(&surf)?;
-            let len = bytes.len();
-            std::fs::write(path, &bytes)
-                .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
-            Ok((
-                len,
-                Some(ExportBlob {
-                    mime: "image/png",
-                    bytes,
-                }),
-            ))
-        }
-        "jpg" | "jpeg" => {
-            let surf = if annotate {
-                crate::lint::render_annotated_preview(scene)
-            } else {
-                scene.flatten()
-            };
-            let bytes = encode_jpeg_bytes(&surf, jpeg_quality)?;
-            let len = bytes.len();
-            std::fs::write(path, &bytes)
-                .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
-            Ok((
-                len,
-                Some(ExportBlob {
-                    mime: "image/jpeg",
-                    bytes,
-                }),
-            ))
-        }
-        "psd" => {
-            let bytes = encode_psd_bytes(scene);
-            let len = bytes.len();
-            std::fs::write(path, &bytes)
-                .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
-            Ok((len, None))
-        }
-        "svg" => {
-            let svg = encode_svg_blueprint(scene);
-            let bytes = svg.into_bytes();
-            let len = bytes.len();
-            std::fs::write(path, &bytes)
-                .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
-            Ok((len, None))
-        }
-        _ => Err(format!(
-            "Unsupported export extension '.{ext}' for '{}'. Supported: .png, .jpg/.jpeg, .psd, .svg",
-            path.display()
-        )),
-    }
+        .unwrap_or("");
+    let (bytes, opt_mime) = encode_scene_by_ext(scene, ext, annotate, jpeg_quality)?;
+    let len = bytes.len();
+    std::fs::write(path, &bytes)
+        .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
+    let blob = opt_mime.map(|mime| ExportBlob { mime, bytes });
+    Ok((len, blob))
 }

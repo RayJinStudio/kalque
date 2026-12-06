@@ -1,9 +1,9 @@
-//! Anti-aliased SDF primitives, multi-stop gradients, and PNG / JPEG image file decoding.
+//! Anti-aliased SDF primitives, gradients, and multi-format decoders (PNG, JPEG, WebP, SVG vector, GIMP `.gbr`).
 
 use crate::color::{BlendMode, PremulRgba, Srgb8};
 use crate::tile::TileSurface;
-use std::fs::File;
-use std::io::{BufReader, Read};
+use crate::vfs::read_asset_bytes;
+use std::io::Cursor;
 use std::path::Path;
 
 /// Render an anti-aliased rounded rectangle with optional border stroke.
@@ -140,47 +140,70 @@ fn sample_stops(stops: &[(f32, PremulRgba)], t: f32) -> PremulRgba {
     last.1
 }
 
-/// Auto-detect and decode PNG or JPEG (`.png`, `.jpg`, `.jpeg`) into linear premultiplied RGBA.
+/// Auto-detect and decode PNG, JPEG, WebP, SVG (with optional target `svg_size`), or GIMP `.gbr` brush file.
+pub fn load_image_file_sized(
+    path: &Path,
+    target_w: Option<u32>,
+    target_h: Option<u32>,
+) -> Result<TileSurface, String> {
+    let bytes = read_asset_bytes(path)?;
+    load_image_bytes_sized(&bytes, path, target_w, target_h)
+}
+
 pub fn load_image_file(path: &Path) -> Result<TileSurface, String> {
-    let mut header = [0_u8; 8];
-    {
-        let mut f = File::open(path)
-            .map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-        let n = f
-            .read(&mut header)
-            .map_err(|e| format!("Failed reading header '{}': {e}", path.display()))?;
-        if n < 3 {
-            return Err(format!("Image file '{}' is truncated", path.display()));
-        }
+    load_image_file_sized(path, None, None)
+}
+
+pub fn load_image_bytes_sized(
+    bytes: &[u8],
+    hint_path: &Path,
+    target_w: Option<u32>,
+    target_h: Option<u32>,
+) -> Result<TileSurface, String> {
+    if bytes.len() < 4 {
+        return Err(format!("Image '{}' is empty or truncated", hint_path.display()));
     }
 
-    // Magic-byte sniff first, then fallback to extension
-    if header.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return load_png_file(path);
+    // 1. Magic-byte detection
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return decode_png_bytes(bytes, hint_path);
     }
-    if header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF {
-        return load_jpeg_file(path);
+    if bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return decode_jpeg_bytes(bytes, hint_path);
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return decode_webp_bytes(bytes, hint_path);
+    }
+    if bytes.len() >= 28 && &bytes[20..24] == b"GIMP" {
+        return decode_gbr_bytes(bytes, hint_path);
     }
 
-    let ext = path
+    let ext = hint_path
         .extension()
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
+
+    // Check XML / `<svg` content or `.svg` extension
+    let trimmed_ascii = std::str::from_utf8(&bytes[..bytes.len().min(512)]).unwrap_or("");
+    if ext == "svg" || trimmed_ascii.contains("<svg") {
+        return decode_svg_bytes(bytes, hint_path, target_w, target_h);
+    }
+
     match ext.as_str() {
-        "png" => load_png_file(path),
-        "jpg" | "jpeg" => load_jpeg_file(path),
+        "png" => decode_png_bytes(bytes, hint_path),
+        "jpg" | "jpeg" => decode_jpeg_bytes(bytes, hint_path),
+        "webp" => decode_webp_bytes(bytes, hint_path),
+        "gbr" => decode_gbr_bytes(bytes, hint_path),
         _ => Err(format!(
-            "Unsupported image format '{}' (supported: .png, .jpg, .jpeg)",
-            path.display()
+            "Unsupported image format '{}' (supported: .png, .jpg/.jpeg, .webp, .svg, .gbr)",
+            hint_path.display()
         )),
     }
 }
 
-/// Decode a PNG image from disk into linear premultiplied RGBA.
-pub fn load_png_file(path: &Path) -> Result<TileSurface, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-    let mut decoder = png::Decoder::new(file);
+pub fn decode_png_bytes(raw: &[u8], path: &Path) -> Result<TileSurface, String> {
+    let mut decoder = png::Decoder::new(Cursor::new(raw));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
@@ -240,10 +263,8 @@ pub fn load_png_file(path: &Path) -> Result<TileSurface, String> {
     Ok(surf)
 }
 
-/// Decode a JPEG (`.jpg` / `.jpeg`) image from disk (RGB24, Grayscale L8, or CMYK32) into linear premultiplied RGBA.
-pub fn load_jpeg_file(path: &Path) -> Result<TileSurface, String> {
-    let file = File::open(path).map_err(|e| format!("Failed to open '{}': {e}", path.display()))?;
-    let mut decoder = jpeg_decoder::Decoder::new(BufReader::new(file));
+pub fn decode_jpeg_bytes(raw: &[u8], path: &Path) -> Result<TileSurface, String> {
+    let mut decoder = jpeg_decoder::Decoder::new(Cursor::new(raw));
     let pixels = decoder
         .decode()
         .map_err(|e| format!("JPEG decode error '{}': {e}", path.display()))?;
@@ -277,7 +298,6 @@ pub fn load_jpeg_file(path: &Path) -> Result<TileSurface, String> {
             for y in 0..h as usize {
                 for x in 0..w as usize {
                     let i = (y * w as usize + x) * 4;
-                    // Adobe inverted CMYK convention in APP14 JPEGs
                     let c_ch = f32::from(pixels[i]) / 255.0;
                     let m_ch = f32::from(pixels[i + 1]) / 255.0;
                     let y_ch = f32::from(pixels[i + 2]) / 255.0;
@@ -289,9 +309,183 @@ pub fn load_jpeg_file(path: &Path) -> Result<TileSurface, String> {
                 }
             }
         }
-        other => {
-            return Err(format!("Unsupported JPEG pixel format {other:?}"));
+        other => return Err(format!("Unsupported JPEG pixel format {other:?}")),
+    }
+    Ok(surf)
+}
+
+/// Decode lossy VP8 or lossless VP8L WebP (with or without alpha) in pure Rust (`image-webp`).
+pub fn decode_webp_bytes(raw: &[u8], path: &Path) -> Result<TileSurface, String> {
+    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(raw))
+        .map_err(|e| format!("WebP header decode error '{}': {e}", path.display()))?;
+    let (w, h) = decoder.dimensions();
+    let has_alpha = decoder.has_alpha();
+    let buf_size = decoder
+        .output_buffer_size()
+        .ok_or_else(|| "WebP dimensions overflow buffer size".to_string())?;
+    let mut buf = vec![0_u8; buf_size];
+    decoder
+        .read_image(&mut buf)
+        .map_err(|e| format!("WebP frame decode error '{}': {e}", path.display()))?;
+
+    let mut surf = TileSurface::new(w, h);
+    if has_alpha {
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                let c = Srgb8([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]).to_premul_linear();
+                if c.0[3] > 1e-6 {
+                    surf.set(x as i32, y as i32, c);
+                }
+            }
+        }
+    } else {
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 3;
+                let c = Srgb8([buf[i], buf[i + 1], buf[i + 2], 255]).to_premul_linear();
+                surf.set(x as i32, y as i32, c);
+            }
         }
     }
     Ok(surf)
+}
+
+/// Rasterize W3C SVG vector files (`resvg` + `usvg` + `tiny-skia`) at arbitrary crisp target resolution!
+pub fn decode_svg_bytes(
+    raw: &[u8],
+    path: &Path,
+    target_w: Option<u32>,
+    target_h: Option<u32>,
+) -> Result<TileSurface, String> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(raw, &opt)
+        .map_err(|e| format!("SVG parse error '{}': {e}", path.display()))?;
+    let svg_size = tree.size();
+    let nat_w = svg_size.width().max(1.0);
+    let nat_h = svg_size.height().max(1.0);
+
+    let (out_w, out_h) = match (target_w, target_h) {
+        (Some(w), Some(h)) => (w.max(1), h.max(1)),
+        (Some(w), None) => {
+            let w = w.max(1);
+            let h = ((w as f32 * (nat_h / nat_w)).round() as u32).max(1);
+            (w, h)
+        }
+        (None, Some(h)) => {
+            let h = h.max(1);
+            let w = ((h as f32 * (nat_w / nat_h)).round() as u32).max(1);
+            (w, h)
+        }
+        (None, None) => (nat_w.ceil() as u32, nat_h.ceil() as u32),
+    };
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(out_w, out_h)
+        .ok_or_else(|| format!("Invalid SVG raster size {out_w}x{out_h}"))?;
+    let sx = out_w as f32 / nat_w;
+    let sy = out_h as f32 / nat_h;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+
+    // Convert tiny-skia's sRGB-premultiplied RGBA8 pixels cleanly to Strata's linear-premultiplied RGBA!
+    let data = pixmap.data();
+    let mut surf = TileSurface::new(out_w, out_h);
+    for y in 0..out_h as usize {
+        for x in 0..out_w as usize {
+            let i = (y * out_w as usize + x) * 4;
+            let pa = data[i + 3];
+            if pa == 0 {
+                continue;
+            }
+            // Unpremultiply in sRGB8, then convert via exact sRGB->Linear premultiplied curve
+            let af = f32::from(pa) / 255.0;
+            let sr = ((f32::from(data[i]) / af).round().clamp(0.0, 255.0)) as u8;
+            let sg = ((f32::from(data[i + 1]) / af).round().clamp(0.0, 255.0)) as u8;
+            let sb = ((f32::from(data[i + 2]) / af).round().clamp(0.0, 255.0)) as u8;
+            surf.set(
+                x as i32,
+                y as i32,
+                Srgb8([sr, sg, sb, pa]).to_premul_linear(),
+            );
+        }
+    }
+    Ok(surf)
+}
+
+/// Decode GIMP `.gbr` v2 brush files (`1` byte/px grayscale alpha mask or `4` byte/px RGBA stamp).
+pub fn decode_gbr_bytes(raw: &[u8], path: &Path) -> Result<TileSurface, String> {
+    if raw.len() < 28 || &raw[20..24] != b"GIMP" {
+        return Err(format!("Invalid GIMP .gbr header in '{}'", path.display()));
+    }
+    let header_size = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let version = u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let width = u32::from_be_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let height = u32::from_be_bytes([raw[12], raw[13], raw[14], raw[15]]);
+    let bpp = u32::from_be_bytes([raw[16], raw[17], raw[18], raw[19]]);
+
+    if version != 2 || width == 0 || height == 0 || header_size > raw.len() {
+        return Err(format!(
+            "Unsupported .gbr version={version} dims={width}x{height} in '{}'",
+            path.display()
+        ));
+    }
+    let data = &raw[header_size..];
+    let needed = (width as usize) * (height as usize) * (bpp as usize);
+    if data.len() < needed {
+        return Err(format!("Truncated .gbr pixel payload in '{}'", path.display()));
+    }
+
+    let mut surf = TileSurface::new(width, height);
+    match bpp {
+        1 => {
+            // Grayscale `.gbr`: byte value IS brush alpha coverage (white color with `val` alpha)
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let a = data[y * width as usize + x];
+                    if a > 0 {
+                        surf.set(x as i32, y as i32, Srgb8([255, 255, 255, a]).to_premul_linear());
+                    }
+                }
+            }
+        }
+        4 => {
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let i = (y * width as usize + x) * 4;
+                    let c = Srgb8([data[i], data[i + 1], data[i + 2], data[i + 3]]).to_premul_linear();
+                    if c.0[3] > 1e-6 {
+                        surf.set(x as i32, y as i32, c);
+                    }
+                }
+            }
+        }
+        _ => return Err(format!("Unsupported .gbr bytes_per_pixel={bpp}")),
+    }
+    Ok(surf)
+}
+
+/// Encode a grayscale GIMP `.gbr` v2 brush binary from a `TileSurface` (using alpha * luminance).
+pub fn encode_gbr_v2_bytes(surf: &TileSurface, name: &str, spacing_pct: u32) -> Vec<u8> {
+    let mut name_c = name.as_bytes().to_vec();
+    name_c.push(0);
+    let header_size = (28 + name_c.len()) as u32;
+    let mut out = Vec::with_capacity(header_size as usize + (surf.width * surf.height) as usize);
+    out.extend_from_slice(&header_size.to_be_bytes());
+    out.extend_from_slice(&2_u32.to_be_bytes()); // version 2
+    out.extend_from_slice(&surf.width.to_be_bytes());
+    out.extend_from_slice(&surf.height.to_be_bytes());
+    out.extend_from_slice(&1_u32.to_be_bytes()); // 1 bpp grayscale mask
+    out.extend_from_slice(b"GIMP");
+    out.extend_from_slice(&spacing_pct.clamp(1, 1000).to_be_bytes());
+    out.extend_from_slice(&name_c);
+    for y in 0..surf.height as i32 {
+        for x in 0..surf.width as i32 {
+            let a = (surf.get(x, y).0[3] * 255.0).round().clamp(0.0, 255.0) as u8;
+            out.push(a);
+        }
+    }
+    out
 }

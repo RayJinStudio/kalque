@@ -31,11 +31,18 @@ pub struct TextRenderOutput {
 
 /// Discover a suitable system `.ttf` / `.ttc` / `.otf` font supporting CJK if text has non-ASCII chars.
 fn load_best_font(requested: &str, needs_cjk: bool, bold: bool) -> Option<FontVec> {
-    if !requested.is_empty() && Path::new(requested).exists() {
-        if let Ok(bytes) = std::fs::read(requested) {
+    if !requested.is_empty() {
+        if let Ok(bytes) = crate::vfs::read_asset_bytes(Path::new(requested)) {
             if let Ok(f) = FontVec::try_from_vec_and_index(bytes, 0) {
                 return Some(f);
             }
+        }
+    }
+    if let Some((font_bytes, idx)) = crate::vfs::vfs_get_default_font() {
+        if let Ok(f) = FontVec::try_from_vec_and_index(font_bytes.clone(), idx)
+            .or_else(|_| FontVec::try_from_vec_and_index(font_bytes, 0))
+        {
+            return Some(f);
         }
     }
 

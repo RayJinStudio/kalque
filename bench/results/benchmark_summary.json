@@ -1,0 +1,88 @@
+{
+  "version": "0.4.0",
+  "binary_kb": 2452.1,
+  "total_pillow_tokens": 2494,
+  "total_strata_tokens": 971,
+  "mean_token_reduction_x": 2.57,
+  "strict_pass_rate": "6/6",
+  "tasks": [
+    {
+      "id": "01_hero_banner",
+      "name": "Product Hero Banner (Heal + Smudge + Relational CJK)",
+      "pillow_tokens": 563,
+      "strata_tokens": 314,
+      "token_reduction_x": 1.79,
+      "pillow_ms": 89.2,
+      "strata_ms": 390.8,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 1049.5,
+      "psd_compression_x": 16.9
+    },
+    {
+      "id": "02_card_grid_clipping",
+      "name": "3-Card Parametric Grid with Clipping Masks",
+      "pillow_tokens": 436,
+      "strata_tokens": 190,
+      "token_reduction_x": 2.29,
+      "pillow_ms": 21.5,
+      "strata_ms": 238.7,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 847.7,
+      "psd_compression_x": 11.5
+    },
+    {
+      "id": "03_perspective_mockup",
+      "name": "4-Point 3D Homography Screen Mockup",
+      "pillow_tokens": 525,
+      "strata_tokens": 141,
+      "token_reduction_x": 3.72,
+      "pillow_ms": 96.6,
+      "strata_ms": 160.2,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 236.0,
+      "psd_compression_x": 29.8
+    },
+    {
+      "id": "04_chroma_key_composite",
+      "name": "Green-Screen Chroma-Key Matting & Despill",
+      "pillow_tokens": 329,
+      "strata_tokens": 89,
+      "token_reduction_x": 3.7,
+      "pillow_ms": 26.6,
+      "strata_ms": 80.8,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 316.2,
+      "psd_compression_x": 14.8
+    },
+    {
+      "id": "05_mandala_badge",
+      "name": "6-Fold Mandala Symmetry & Glass Card",
+      "pillow_tokens": 302,
+      "strata_tokens": 95,
+      "token_reduction_x": 3.18,
+      "pillow_ms": 15.7,
+      "strata_ms": 86.6,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 196.3,
+      "psd_compression_x": 41.3
+    },
+    {
+      "id": "06_svg_texture_brush_psd",
+      "name": "SVG Vector Import + Tangent Texture Brush + RLE PSD",
+      "pillow_tokens": 339,
+      "strata_tokens": 142,
+      "token_reduction_x": 2.39,
+      "pillow_ms": 16.7,
+      "strata_ms": 74.9,
+      "ovf_pct": 0.0,
+      "warnings": 0,
+      "rle_psd_kb": 154.0,
+      "psd_compression_x": 52.6
+    }
+  ]
+}

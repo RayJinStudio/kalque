@@ -14,7 +14,9 @@ use strata_core::paint::{
     paint_heal_line, paint_heal_spot, paint_smudge, paint_stroke, sample_arc, sample_catmull_rom,
     sample_cubic_bezier, BrushSpec, PaintTelemetry, SymmetryMode,
 };
-use strata_core::shapes::{load_image_file, render_ellipse, render_gradient, render_rounded_rect};
+use strata_core::paint::{paint_texture_stroke, TextureBrushSpec};
+use strata_core::shapes::{load_image_file_sized, render_ellipse, render_gradient, render_rounded_rect};
+use std::sync::Arc;
 use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
 use strata_core::{
     audit_scene, BlendMode, CanvasScene, Layer, LayerKind, PremulRgba, SceneLintReport, Srgb8,
@@ -27,13 +29,13 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.3 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.4 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
 canvas(w,h,bg="#0b1020",safe=48) | name = expr | op (multi-line |; _tmp hidden; del("name")).
 Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
-Sources: open("p.png|jpg") layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6))
+Sources: open("p.png|jpg|webp|svg|gbr",w=,h=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6))
 Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
 Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=)
-brush(r=16,hard=0.5,spacing=0.1,aspect=1,angle=0,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
+brush(r=16,hard=0.5,spacing=0.1,aspect=1,angle=0,jitter=0,seed=1) brush_tex("tip.png|svg|webp|gbr",r=20,spacing=0.2,angle=0,follow=true,alpha_mask=false,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
 stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=,taper=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20,range="highlights",exp=0.3) burn(path,r=20,range="shadows",exp=0.3) convolve(path,mode="blur"|"sharpen",r=12,amt=0.5) erase(path,r=16)
 Topics (inspect): blend color select warp text mask group paint psd"##;
 
@@ -54,6 +56,8 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "wand_cut" | "magic_wand" => Some("layer | wand_cut((seed_x, seed_y), tol=0.12, feather=1.0)"),
         "warp" => Some("layer | warp(spline([...]), r=40, strength=0.6, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")"),
         "color_balance" => Some("layer | color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))"),
+        "brush_tex" => Some("brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)"),
+        "open" => Some("open(\"file.png|jpg|webp|svg|gbr\", w=, h=)  # w/h rasterize .svg cleanly at target px"),
         _ => None,
     }
 }
@@ -65,11 +69,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\"). String concat: \"#\" + str(i)."),
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
-        "paint" => Ok("Paint & Smudge topic:\n- Brush: brush(r=16, hard=0.5, spacing=0.1, aspect=1.0, angle=0, jitter=0.0, seed=1)\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" => Ok("PSD & Formats topic:\n- Inputs: `open(\"file.png\")`, `open(\"file.jpg\")` / `.jpeg` (RGB24, Grayscale, CMYK32).\n- Exports: `.png`, `.jpg`/`.jpeg` (configurable quality 1..100), `.svg`, and Adobe Photoshop v1 `.psd` (`8BPS` with layer names, bounds, blend keys, and clipping flags)."),
+        "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
+        "psd" | "io" => Ok("PSD & Formats topic:\n- Inputs: `open(\"file.png|jpg|webp|svg|gbr\", w=, h=)` (lossless/lossy WebP, W3C SVG vector rasterization at target w/h, GIMP v2 .gbr brushes, JPEG RGB/CMYK).\n- Exports: `.png`, `.webp` (lossless RGBA8), `.jpg`/`.jpeg`, `.svg`, `.gbr` (GIMP v2 brush), and PackBits RLE (`compression = 1`) Adobe Photoshop `.psd` (`8BPS`)."),
         "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
-        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd")),
+        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd, io")),
     }
 }
 
@@ -693,6 +697,7 @@ enum Val {
     Tuple(Vec<Val>),
     List(Vec<Val>),
     Brush(BrushSpec),
+    TexBrush(TextureBrushSpec),
     Anchor(String),
     PathSpec(PathVal),
     LayerObj(Box<Layer>),
@@ -1250,13 +1255,47 @@ impl<'a> EvalEnv<'a> {
             }
             "open" => {
                 let rel = args.str_val(0, "path", "")?;
+                let w_opt = args.kw_only("w").or_else(|| args.get_pos_or_kw(1, "w")).map(val_as_f32).transpose()?.map(|v| v.max(1.0) as u32);
+                let h_opt = args.kw_only("h").or_else(|| args.get_pos_or_kw(2, "h")).map(val_as_f32).transpose()?.map(|v| v.max(1.0) as u32);
                 let full = if Path::new(&rel).is_absolute() {
                     PathBuf::from(&rel)
                 } else {
                     self.base_dir.join(&rel)
                 };
-                let surf = load_image_file(&full)?;
+                let surf = load_image_file_sized(&full, w_opt, h_opt)?;
                 Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Raster, surf))))
+            }
+            "brush_tex" => {
+                let tip_surf = match args.get_pos_or_kw(0, "tip") {
+                    Some(Val::Str(rel)) => {
+                        let full = if Path::new(rel).is_absolute() {
+                            PathBuf::from(rel)
+                        } else {
+                            self.base_dir.join(rel)
+                        };
+                        let r_hint = args.num(1, "r", 24.0)? as u32 * 2;
+                        load_image_file_sized(&full, Some(r_hint.max(16)), None)?
+                    }
+                    Some(Val::LayerObj(l)) => l.surface.clone(),
+                    other => return Err(format!("brush_tex() first argument must be file path or layer, got {other:?}")),
+                };
+                let r = args.num(1, "r", 24.0)? as f32;
+                let spacing = args.num(2, "spacing", 0.25)? as f32;
+                let angle_deg = args.num(3, "angle", 0.0)? as f32;
+                let follow = args.bool_val(4, "follow", true)?;
+                let alpha_mask = args.bool_val(5, "alpha_mask", false)?;
+                let jitter = args.num(6, "jitter", 0.0)? as f32;
+                let seed = args.num(7, "seed", 1.0)? as u64;
+                Ok(Val::TexBrush(TextureBrushSpec {
+                    tip: Arc::new(tip_surf),
+                    radius: r,
+                    spacing,
+                    angle_deg,
+                    follow_tangent: follow,
+                    alpha_mask,
+                    jitter,
+                    seed,
+                }))
             }
             "layer" => {
                 let w = args.num(0, "w", self.scene.current.width as f64)? as u32;
@@ -1650,21 +1689,34 @@ impl<'a> EvalEnv<'a> {
             }
             "stroke" => {
                 let chains = extract_path_arg(args, &layer.surface)?;
-                let brush = extract_brush_arg(args, 1)?;
                 let color = args.color(2, "color", Srgb8::WHITE.to_premul_linear())?;
                 let mode = BlendMode::parse(&args.str_val(3, "blend", "normal")?)?;
                 let taper = args.pair_f32(4, "taper", (0.0, 0.0))?;
                 let sym = SymmetryMode::parse(&args.str_val(5, "sym", "none")?)?;
-                paint_stroke(
-                    &mut layer.surface,
-                    &chains,
-                    brush,
-                    color,
-                    mode,
-                    taper,
-                    sym,
-                    &mut layer.telemetry,
-                );
+                if let Some(Val::TexBrush(tex)) = args.get_pos_or_kw(1, "brush") {
+                    paint_texture_stroke(
+                        &mut layer.surface,
+                        &chains,
+                        tex,
+                        color,
+                        mode,
+                        taper,
+                        sym,
+                        &mut layer.telemetry,
+                    );
+                } else {
+                    let brush = extract_brush_arg(args, 1)?;
+                    paint_stroke(
+                        &mut layer.surface,
+                        &chains,
+                        brush,
+                        color,
+                        mode,
+                        taper,
+                        sym,
+                        &mut layer.telemetry,
+                    );
+                }
             }
             "smudge" => {
                 let chains = extract_path_arg(args, &layer.surface)?;

@@ -133,7 +133,7 @@ fn print_usage() {
         "strata {} — Pure-Rust headless 2D compositor & brush/smudge engine for AI agents\n\
          Usage:\n  \
            strata spec [--topic blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n  \
-           strata eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|psd|svg] [script.strata]\n  \
+           strata eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|webp|psd|svg|gbr] [script.strata]\n  \
            strata lint [--json] [script.strata]",
         env!("CARGO_PKG_VERSION")
     );

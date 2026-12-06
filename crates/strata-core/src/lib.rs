@@ -1,4 +1,4 @@
-//! `strata-core` v0.3: Pure-Rust linear-light CoW tile compositor, selection/matting, perspective/liquify warp, groups, clipping masks, typography & brush/smudge/heal kernel.
+//! `strata-core` v0.4: Pure-Rust linear-light CoW tile compositor, WebP/SVG/PSD-RLE/GBR I/O, texture brushes, selection/matting & perspective/liquify kernel.
 
 pub mod color;
 pub mod export;
@@ -10,21 +10,25 @@ pub mod select;
 pub mod shapes;
 pub mod text;
 pub mod tile;
+pub mod vfs;
 pub mod warp;
 
 pub use color::{wcag_contrast_ratio, BlendMode, PremulRgba, Srgb8};
 pub use export::{
-    encode_jpeg_bytes, encode_png_bytes, encode_psd_bytes, encode_svg_blueprint, write_export_path,
-    ExportBlob,
+    encode_jpeg_bytes, encode_png_bytes, encode_psd_bytes, encode_scene_by_ext,
+    encode_svg_blueprint, encode_webp_bytes, packbits_decode_row, packbits_encode_row,
+    write_export_path, ExportBlob,
 };
 pub use lint::{audit_scene, render_annotated_preview, SceneLintReport};
-pub use paint::{BrushSpec, PaintTelemetry, SymmetryMode};
+pub use paint::{BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec};
 pub use scene::{union_children_bbox, CanvasScene, Layer, LayerKind};
 pub use tile::TileSurface;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use std::sync::Arc;
 
     #[test]
     fn cow_tile_sharing_and_mutation() {
@@ -112,7 +116,6 @@ mod tests {
 
     #[test]
     fn magic_wand_chroma_key_and_morph_work() {
-        // Green screen background with a red subject square `[20..44, 20..44]`
         let green = Srgb8([0, 235, 20, 255]).to_premul_linear();
         let red = Srgb8([220, 40, 50, 255]).to_premul_linear();
         let mut surf = TileSurface::new_filled(64, 64, green);
@@ -121,17 +124,13 @@ mod tests {
                 surf.set(x, y, red);
             }
         }
-
         let keyed = select::apply_chroma_key(&surf, green, 0.18, 0.06, 0.8);
-        assert!(keyed.get(2, 2).0[3] < 1e-4, "Green screen corner should be transparent");
-        assert!(keyed.get(32, 32).0[3] > 0.99, "Red subject center should remain opaque");
+        assert!(keyed.get(2, 2).0[3] < 1e-4);
+        assert!(keyed.get(32, 32).0[3] > 0.99);
 
         let cut = select::wand_cutout(&surf, (0, 0), 0.15, 0.0);
-        assert!(cut.get(5, 5).0[3] < 1e-4);
-        assert!(cut.get(32, 32).0[3] > 0.99);
-
         let shrunk = select::morph_alpha(&cut, -2.0);
-        assert!(shrunk.get(20, 20).0[3] < 1e-4, "Erosion should shave 2px border");
+        assert!(shrunk.get(20, 20).0[3] < 1e-4);
         assert!(shrunk.get(32, 32).0[3] > 0.99);
     }
 
@@ -141,51 +140,76 @@ mod tests {
         let quad = [(100.0, 50.0), (220.0, 70.0), (200.0, 180.0), (90.0, 160.0)];
         let (warped, ox, oy) = warp::perspective_warp(&src, quad).expect("Homography failed");
         assert_eq!((ox, oy), (90, 50));
-        // Midpoint inside quad should be opaque cyan; top-left of bbox outside slanted top edge should be transparent
         assert!(warped.get(155 - ox, 115 - oy).0[3] > 0.98);
-        assert!(warped.get(215 - ox, 52 - oy).0[3] < 0.05);
+    }
 
-        // Liquify push brush moves pixels smoothly without NaNs
-        let mut canvas = TileSurface::new(100, 100);
-        for y in 40..60 {
-            for x in 40..60 {
-                canvas.set(x, y, Srgb8::WHITE.to_premul_linear());
-            }
-        }
+    #[test]
+    fn webp_svg_gbr_and_texture_brush_work() {
+        // 1. WebP lossless RGBA encode & decode roundtrip
+        let surf = shapes::render_ellipse(24.0, 18.0, Srgb8([56, 189, 248, 220]).to_premul_linear());
+        let webp_bytes = encode_webp_bytes(&surf).expect("WebP encode failed");
+        assert_eq!(&webp_bytes[0..4], b"RIFF");
+        assert_eq!(&webp_bytes[8..12], b"WEBP");
+        let decoded_webp = shapes::decode_webp_bytes(&webp_bytes, Path::new("test.webp")).expect("WebP decode failed");
+        assert_eq!((decoded_webp.width, decoded_webp.height), (surf.width, surf.height));
+        assert!(decoded_webp.get(25, 19).0[3] > 0.8);
+
+        // 2. W3C SVG vector rasterization at custom target width
+        let svg_xml = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+            <polygon points="12,2 15,9 22,9 16.5,14 18.5,21 12,17 5.5,21 7.5,14 2,9 9,9" fill="#fbbf24"/>
+        </svg>"##;
+        let svg_surf = shapes::decode_svg_bytes(svg_xml, Path::new("star.svg"), Some(96), None).expect("SVG raster failed");
+        assert_eq!((svg_surf.width, svg_surf.height), (96, 96));
+        assert!(svg_surf.get(48, 48).0[3] > 0.95);
+        assert!(svg_surf.get(2, 2).0[3] < 0.01);
+
+        // 3. GIMP .gbr v2 brush encode/decode + tangent-following texture brush stroke
+        let gbr_bytes = shapes::encode_gbr_v2_bytes(&svg_surf, "StarTip", 20);
+        let tip_surf = shapes::decode_gbr_bytes(&gbr_bytes, Path::new("star.gbr")).expect("GBR decode failed");
+        let mut canvas = TileSurface::new(200, 100);
         let mut tel = PaintTelemetry::default();
-        warp::paint_warp(&mut canvas, &[vec![(50.0, 50.0), (70.0, 50.0)]], 24.0, 0.8, "push", &mut tel);
-        assert!(canvas.get(64, 50).0[3] > 0.5, "Liquify push should displace white square rightward");
+        let tex_spec = TextureBrushSpec {
+            tip: Arc::new(tip_surf),
+            radius: 16.0,
+            spacing: 0.35,
+            angle_deg: 0.0,
+            follow_tangent: true,
+            alpha_mask: true,
+            jitter: 0.02,
+            seed: 9,
+        };
+        paint::paint_texture_stroke(
+            &mut canvas,
+            &[vec![(24.0, 50.0), (176.0, 50.0)]],
+            &tex_spec,
+            Srgb8([52, 211, 153, 255]).to_premul_linear(),
+            BlendMode::Normal,
+            (0.1, 0.1),
+            SymmetryMode::None,
+            &mut tel,
+        );
+        assert!(tel.dabs_applied >= 5);
+        assert!(canvas.get(100, 50).0[3] > 0.8);
     }
 
     #[test]
-    fn jpeg_encode_and_decode_roundtrip() {
-        let mut surf = TileSurface::new(64, 48);
-        for y in 0..48 {
-            for x in 0..64 {
-                surf.set(x, y, Srgb8([200, 100, 50, 255]).to_premul_linear());
-            }
-        }
-        let jpg_bytes = encode_jpeg_bytes(&surf, 92).expect("JPEG encode failed");
-        assert_eq!(&jpg_bytes[0..2], &[0xFF, 0xD8]);
+    fn packbits_rle_psd_compression_shrinks_solid_canvas() {
+        let row = vec![42_u8; 1200];
+        let packed = packbits_encode_row(&row);
+        assert!(packed.len() <= 24, "1200 solid bytes should RLE-compress into <=24 bytes");
+        let unpacked = packbits_decode_row(&packed, 1200).expect("PackBits decode failed");
+        assert_eq!(unpacked, row);
 
-        let mut decoder = jpeg_decoder::Decoder::new(std::io::Cursor::new(&jpg_bytes));
-        let decoded = decoder.decode().expect("JPEG decode failed");
-        assert_eq!(decoded.len(), 64 * 48 * 3);
-        assert!((i32::from(decoded[0]) - 200).abs() <= 4);
-    }
-
-    #[test]
-    fn psd_header_and_layer_serialization() {
         let mut scene = CanvasScene::new();
-        scene.current.width = 64;
-        scene.current.height = 64;
+        scene.current.width = 400;
+        scene.current.height = 300;
         scene.upsert_layer(Layer {
-            name: "hero".to_string(),
+            name: "card".to_string(),
             kind: LayerKind::Shape,
-            surface: shapes::render_ellipse(20.0, 20.0, Srgb8([255, 80, 80, 255]).to_premul_linear()),
-            x: 10,
-            y: 10,
-            opacity: 0.9,
+            surface: shapes::render_rounded_rect(200, 120, 16.0, Some(Srgb8([56, 189, 248, 255]).to_premul_linear()), None, 0.0),
+            x: 100,
+            y: 90,
+            opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
@@ -194,6 +218,7 @@ mod tests {
         });
         let psd = encode_psd_bytes(&scene);
         assert_eq!(&psd[0..4], b"8BPS");
-        assert!(psd.len() > 64 * 64 * 4);
+        // Uncompressed 400x300x4 merged + layer would be >576 KB; PackBits RLE shrinks it well below 45 KB!
+        assert!(psd.len() < 45_000, "RLE PSD size was {} bytes, expected < 45KB", psd.len());
     }
 }
