@@ -50,14 +50,16 @@ fn tools_schema() -> Value {
         },
         {
             "name": "inspect",
-            "description": "Read-only scene lint report, single-layer metrics, or progressive topic spec.",
+            "description": "Read-only operator catalog (`topic='all'`), progressive topic spec, single-operator signature (`op`), or scene/layer lint report.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["blend", "color", "select", "warp", "text", "mask", "group", "paint", "psd", "fx"]
+                        "enum": ["all", "ops", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
+                        "description": "Pass 'all' for full 105-operator catalog, or a domain topic."
                     },
+                    "op": { "type": "string", "description": "Exact signature lookup for any single operator (e.g. 'fx_stroke', 'adj_curves')." },
                     "layer": { "type": "string" },
                     "lint": { "type": "boolean" }
                 }
@@ -133,7 +135,13 @@ fn handle_tool_call(session: &mut EvalSession, name: &str, args: &Value) -> Valu
             }
         }
         "inspect" => {
-            if let Some(topic) = args.get("topic").and_then(Value::as_str) {
+            if let Some(op) = args.get("op").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                return match spec_topic(op) {
+                    Ok(doc) => mcp_ok(doc, &[]),
+                    Err(e) => mcp_err(&e),
+                };
+            }
+            if let Some(topic) = args.get("topic").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 return match spec_topic(topic) {
                     Ok(doc) => mcp_ok(doc, &[]),
                     Err(e) => mcp_err(&e),

@@ -108,6 +108,32 @@ const sendRpc = (obj) =>
 const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
 assert.equal(initResp.result.serverInfo.version, "0.9.0");
 
+const listResp = await sendRpc({ jsonrpc: "2.0", id: 10, method: "tools/list", params: {} });
+const inspectTool = listResp.result.tools.find((t) => t.name === "inspect");
+assert.deepEqual(
+  inspectTool.inputSchema.properties.topic.enum,
+  ["all", "ops", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"]
+);
+assert.ok(inspectTool.inputSchema.properties.op);
+
+const catResp = await sendRpc({
+  jsonrpc: "2.0",
+  id: 11,
+  method: "tools/call",
+  params: { name: "inspect", arguments: { topic: "all" } },
+});
+assert.equal(catResp.result.isError, false);
+assert.ok(catResp.result.content[0].text.includes("105 Built-Ins"));
+
+const opResp = await sendRpc({
+  jsonrpc: "2.0",
+  id: 12,
+  method: "tools/call",
+  params: { name: "inspect", arguments: { op: "knockout" } },
+});
+assert.equal(opResp.result.isError, false);
+assert.ok(opResp.result.content[0].text.includes("knko"));
+
 const outWebpPath = new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url).pathname;
 const evalResp = await sendRpc({
   jsonrpc: "2.0",

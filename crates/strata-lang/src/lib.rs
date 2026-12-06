@@ -35,66 +35,271 @@ use std::path::{Path, PathBuf};
 
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
-/// Concise ~490-token reference embedded directly into `eval` MCP tool description.
+/// Concise ~540-token reference embedded directly into `eval` MCP tool description (covers all 105 built-in functions & pipe operators).
 pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.9 (top-left, linear-premul RGBA, px; scalars/macros/patterns/layers persist):
-canvas(w,h,bg="#0b1020",safe=48,ppi=300) | global_light(angle=120,alt=30) | guide(pos,vertical=true) | define_pattern("name",tile,w=,h=,id=) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
-Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
-Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
-Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
+Canvas/Math: canvas(w,h,bg="#0b1020",safe=48,ppi=300) global_light(angle=120,alt=30,visible=true) guide(pos,vertical=true) define_pattern("name",tile,w=,h=,id=) import_psd("f.psd|psb",resize_canvas=true) del("name") def f(a,b=1)=expr [e for i in range(n)] sin(x) cos(x) sqrt(x) abs(x) str(x)
+Sources/Paths: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) group([l1,l2],isolated=false) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) anchor("center") brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) line(p0,p1) spline(pts) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all",offset=0)
+PSD Adj/VMask: adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() adj_invert() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
+Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg)|rotate(deg) flip("x"|"y") move(dx,dy)|translate(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left")|above(...)|beside(...)|inside(ref,pad=20) named("id") opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") clip_to(base) clip_group(true) knockout("none"|"shallow"|"deep") color_tag("red") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) color_cut("#hex",tol=0.15) grow(px) shrink(px) border(px)
 PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=,pattern=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_pattern_overlay("pat",opacity=1,blend="normal",scale=100,angle=0,phase=(0,0)) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
-Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
-Topics (inspect): blend color select warp text mask group paint psd fx"##;
+Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
+Topics (inspect): all ops blend color adj vmask select warp text mask group paint psd io fx (or pass op="<name>")"##;
 
+/// Complete 105-operator machine-readable catalog returned by `inspect(topic="all")` / `inspect(topic="ops")`.
+pub const SPEC_ALL_CATALOG: &str = r##"Strata-Pipe v0.9 Complete Operator Catalog (105 Built-Ins = 41 Top-Level Functions + 64 Pipe Operators)
+
+[1] Canvas, Document, Pattern Registry & Math Helpers (12 functions)
+- canvas(w, h, bg="#0b1020", safe=48, ppi=300)
+- global_light(angle=120, alt=30, visible=true)
+- guide(pos, vertical=true)
+- define_pattern("name", tile_layer_or_path, w=, h=, id=)
+- import_psd("file.psd|psb", resize_canvas=true, include_hidden=true, extra_channels=false)
+- del("layer_name")
+- range(end) | range(start, end, step)
+- sin(rad) | cos(rad) | sqrt(x) | abs(x) | str(val)
+
+[2] Layer Sources, Shapes, Typography & Brush/Path Builders (17 functions)
+- open("path.png|jpg|webp|svg|psd|psb|gbr", w=, h=, layer=, channel=)
+- layer(w, h, fill="#00000000")
+- pattern_fill("pat", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)
+- group([layer1, layer2, ...], isolated=false)
+- rect(w, h, radius=0, fill="#ffffff", stroke=, sw=0)
+- ellipse(rx, ry=rx, fill="#ffffff")
+- gradient("linear"|"radial", w=, h=, from=(0,0), to=(w,h), stops=[(0,"#000"),(1,"#fff")])
+- text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right")
+- badge_pill("str", bg="#1e293b", fg="#f8fafc", stroke=, size=16, pad=(14,6))
+- anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"top_safe"|"bottom_safe")
+- brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)
+- brush_tex("tip.png|svg|webp|gbr", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, opacity=1.0, jitter=0.0, seed=1)
+- line((x0,y0), (x1,y1))
+- spline([(x0,y0), (x1,y1), ...], segs=16)
+- bezier((x0,y0), (c1x,c1y), (c2x,c2y), (x3,y3), segs=24)
+- arc((cx,cy), r, start_deg, end_deg, segs=32)
+- along_alpha(side="all"|"top_left"|"top"|"bottom"|"left"|"right", offset=0.0)
+
+[3] PSD Non-Destructive Adjustment Layers & Bezier Vector Subpaths (12 functions)
+- adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=, g=, b=)
+- adj_curves(pts=[(0,0),(255,255)], r=, g=, b=)
+- adj_hsl(h=0, s=0, l=0, colorize=false, reds=, yellows=, greens=, cyans=, blues=, magentas=)
+- adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)
+- adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))
+- adj_exposure(exp=0.0, offset=0.0, gamma=1.0)
+- adj_photo_filter(color="#ec8a00", density=0.25, preserve_lum=true)
+- adj_black_white(reds=0.4, yellows=0.6, greens=0.4, cyans=0.6, blues=0.2, magentas=0.8, tint=)
+- adj_invert()
+- vmask_ellipse(cx, cy, rx, ry=rx, op="combine"|"subtract"|"intersect"|"exclude")
+- vmask_rect(x, y, w, h, radius=0, op="combine"|"subtract"|"intersect"|"exclude")
+- vmask_bezier([((in_x,in_y),(ax,ay),(out_x,out_y)), ...], closed=true, op="combine")
+
+[4] Transform, Relative Layout & Layer Compositing Pipe Operators (23 pipe ops)
+- move(dx, dy) | translate(dx, dy)
+- place(x, y) | place(at=anchor("center"), dx=0, dy=0)
+- below(ref_layer, gap=16, align="left"|"center"|"right")
+- above(ref_layer, gap=16, align="left"|"center"|"right")
+- beside(ref_layer, gap=16, align="top"|"center"|"bottom")
+- inside(ref_layer, pad=20, align="center"|"top_left")
+- fit(w, h, mode="cover"|"contain")
+- resize(w=, h=, filter="lanczos"|"bilinear")
+- crop(x, y, w, h)
+- flip("x"|"y")
+- rot(angle_deg) | rotate(angle_deg)
+- perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])
+- warp(path, r=36, strength=0.5, mode="push"|"bloat"|"pinch"|"swirl")
+- named("layer_id")
+- opacity(0.0..1.0)
+- fill_opacity(0.0..1.0)
+- blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|...)
+- clip_to(base_layer)
+- clip_group(blend_clipped_as_group=true)
+- knockout("none"|"shallow"|"deep")
+- color_tag("none"|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray")
+
+[5] Selection, Matting, Morphology & Mask Pipe Operators (10 pipe ops)
+- magic_wand((seed_x, seed_y), tol=0.12, aa=true)
+- wand_cut((seed_x, seed_y), tol=0.12, feather=0.0)
+- select_color("#hex", tol=0.15, aa=true)
+- color_cut("#hex", tol=0.15, feather=0.0)
+- chroma_key(color="#00ff00", tol=0.20, soft=0.08, despill=0.80)
+- grow(radius_px)
+- shrink(radius_px)
+- border(width_px, color=)
+- mask(mask_layer, invert=false, feather=0.0)
+- vmask(subpath_or_list, invert=false, even_odd=false)
+
+[6] PSD Non-Destructive Layer Styles `lfx2` Pipe Operators (11 pipe ops)
+- fx_shadow(blur=16, dist=10, angle=120, spread=0.0, color="#000000aa", blend="multiply", global=true)
+- fx_inner_shadow(blur=10, dist=5, angle=120, choke=0.0, color="#00000088", blend="multiply", global=true)
+- fx_outer_glow(blur=16, spread=0.15, color="#38bdf8cc", blend="screen")
+- fx_inner_glow(blur=12, choke=0.0, color="#ffffff88", center=false, blend="screen")
+- fx_stroke(size=3, color="#fbbf24", pos="outside"|"inside"|"center", blend="normal", opacity=1.0, stops=, pattern=, pat_scale=100)
+- fx_color_overlay(color="#ff3366", opacity=0.6, blend="normal")
+- fx_grad_overlay(stops=[(0,"#38bdf8"),(1,"#a855f7")], angle=90, kind="linear"|"radial"|"angle"|"reflected"|"diamond", opacity=1.0, scale=100, reverse=false)
+- fx_pattern_overlay("pat", opacity=1.0, blend="normal", scale=100, angle=0, phase=(0,0), align=true)
+- fx_bevel(size=6, depth=120, soften=1, style="inner"|"outer"|"emboss"|"pillow", angle=120, altitude=30, global=true, hi_color="#ffffff", hi_opacity=0.75, sh_color="#000000", sh_opacity=0.75)
+- fx_satin(blur=14, dist=11, angle=19, color="#00000066", opacity=0.5, blend="multiply", invert=true)
+- bake_styles()
+
+[7] Pixel Grading, Spatial Filters & GIMP Paint Engine Pipe Operators (20 pipe ops)
+- levels(black=0, gamma=1.0, white=255)
+- curves([(0,0), (128,140), (255,255)])
+- color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0))
+- hsl(h=0, s=0, l=0)
+- temp(shift=-100..100)
+- vignette(strength=0.4, radius=0.7)
+- grain(amount=0.02, seed=1)
+- blur(radius_px)
+- sharpen(amount=1.0, radius=1.0)
+- shadow(blur=24, dx=0, dy=12, color="#00000088")
+- stroke_out(width_px, color="#ffffff")
+- stroke(path, brush=brush(r=12), color="#ffffffff", blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"mandala:8")
+- smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none")
+- heal(at=(x,y), from=(sx,sy), r=16)
+- heal_line(path, offset=(dx,dy), r=12)
+- clone(path, offset=(dx,dy), brush=brush(r=16), aligned=true)
+- dodge(path, r=20, exposure=0.5, range="midtones"|"shadows"|"highlights")
+- burn(path, r=20, exposure=0.5, range="midtones"|"shadows"|"highlights")
+- convolve(path, mode="blur"|"sharpen", r=12, rate=0.5)
+- erase(path, r=16, hard=0.5, opacity=1.0)"##;
+
+/// Exact 100%-coverage per-operator signature hint (covers all 105 built-in functions & pipe operators).
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
-        "canvas" => Some("canvas(w, h, bg=\"#0b1020\", safe=48)"),
-        "group" => Some("group([layer1, layer2, ...], isolated=false)"),
-        "clip_to" => Some("layer | clip_to(base_layer)  # non-destructively clips alpha to base_layer"),
-        "move" => Some("layer | move(dx, dy)"),
-        "place" => Some("place(at=anchor(\"top_left_safe\"|\"right_safe\"|\"center\"), dx=0, dy=0) or place(x, y)"),
-        "below" | "above" | "beside" => Some("below(ref_layer, gap=16, align=\"left\"|\"center\"|\"right\")"),
-        "smudge" => Some("smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=\"#hex\", merged=false, taper=(0.1,0.3))"),
-        "stroke" => Some("stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"mandala:8\")"),
-        "heal" => Some("heal(at=(x, y), from=(src_x, src_y), r=16)"),
-        "along_alpha" => Some("along_alpha(side=\"all\"|\"top_left\"|\"top\"|\"bottom\"|\"left\"|\"right\", offset=-2)"),
-        "perspective" => Some("layer | perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])  # [TL, TR, BR, BL] canvas quad"),
-        "chroma_key" => Some("layer | chroma_key(color=\"#00ff00\", tol=0.20, soft=0.08, despill=0.8)"),
-        "wand_cut" | "magic_wand" => Some("layer | wand_cut((seed_x, seed_y), tol=0.12, feather=1.0)"),
-        "warp" => Some("layer | warp(spline([...]), r=40, strength=0.6, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")"),
-        "color_balance" => Some("layer | color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))"),
-        "brush_tex" => Some("brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)"),
+        // [1] Canvas, Document & Math
+        "canvas" => Some("canvas(w, h, bg=\"#0b1020\", safe=48, ppi=300)"),
+        "global_light" => Some("global_light(angle=120, alt=30, visible=true)"),
+        "guide" => Some("guide(pos_px, vertical=true)"),
+        "define_pattern" => Some("define_pattern(\"checker\", tile_layer, w=, h=, id=)"),
+        "import_psd" => Some("import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)"),
+        "del" => Some("del(\"layer_name\")"),
+        "range" => Some("range(end) or range(start, end, step)"),
+        "sin" => Some("sin(angle_radians)"),
+        "cos" => Some("cos(angle_radians)"),
+        "sqrt" => Some("sqrt(non_negative_number)"),
+        "abs" => Some("abs(number)"),
+        "str" => Some("str(value)  # converts number/bool to string for \"prefix_\" + str(i)"),
+        // [2] Layer Sources, Shapes, Typography & Paths
         "open" => Some("open(\"file.png|jpg|webp|svg|psd|psb|gbr\", w=, h=, layer=\"name\", channel=\"Spot 1\")"),
-        "import_psd" => Some("import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)"),
-        "fill_opacity" => Some("layer | fill_opacity(0.0)  # lowers interior fill (PSD iOpa) while keeping fx_* layer styles at full opacity!"),
+        "layer" => Some("layer(w, h, fill=\"#00000000\")"),
+        "pattern_fill" => Some("pattern_fill(\"checker\", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)"),
+        "group" => Some("group([layer1, layer2, ...], isolated=false)"),
+        "rect" => Some("rect(w, h, radius=0, fill=\"#ffffff\", stroke=, sw=0)"),
+        "ellipse" => Some("ellipse(rx, ry=rx, fill=\"#ffffff\")"),
+        "gradient" => Some("gradient(\"linear\"|\"radial\", w=, h=, from=(0,0), to=(w,h), stops=[(0,\"#000\"),(1,\"#fff\")])"),
+        "text" => Some("text(\"str\", font=\"cjk\", size=32, weight=700, color=\"#ffffff\", max_w=, line_h=1.2, align=\"left\"|\"center\"|\"right\")"),
+        "badge_pill" => Some("badge_pill(\"str\", bg=\"#1e293b\", fg=\"#f8fafc\", stroke=, size=16, pad=(14,6))"),
+        "anchor" => Some("anchor(\"center\"|\"top_left_safe\"|\"top_right_safe\"|\"bottom_left_safe\"|\"bottom_right_safe\"|\"left_safe\"|\"right_safe\"|\"top_safe\"|\"bottom_safe\")"),
+        "brush" => Some("brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)"),
+        "brush_tex" => Some("brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)"),
+        "line" => Some("line((x0, y0), (x1, y1))"),
+        "spline" => Some("spline([(x0, y0), (x1, y1), ...], segs=16)"),
+        "bezier" => Some("bezier((x0, y0), (c1x, c1y), (c2x, c2y), (x3, y3), segs=24)"),
+        "arc" => Some("arc((cx, cy), r, start_deg, end_deg, segs=32)"),
+        "along_alpha" => Some("along_alpha(side=\"all\"|\"top_left\"|\"top\"|\"bottom\"|\"left\"|\"right\", offset=-2)"),
+        // [3] PSD Adjustment Layers & Vector Subpaths
+        "adj_levels" => Some("adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=(b,g,w), g=, b=)"),
+        "adj_curves" => Some("adj_curves(pts=[(0,0),(128,145),(255,255)], r=, g=, b=)"),
+        "adj_hsl" => Some("adj_hsl(h=0, s=0.0, l=0.0, colorize=false, reds=(dh,ds,dl), yellows=, greens=, cyans=, blues=, magentas=)"),
+        "adj_color_balance" => Some("adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)"),
+        "adj_channel_mixer" => Some("adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))"),
+        "adj_exposure" => Some("adj_exposure(exp=0.0, offset=0.0, gamma=1.0)"),
+        "adj_photo_filter" => Some("adj_photo_filter(color=\"#ec8a00\", density=0.25, preserve_lum=true)"),
+        "adj_black_white" => Some("adj_black_white(reds=0.4, yellows=0.6, greens=0.4, cyans=0.6, blues=0.2, magentas=0.8, tint=)"),
+        "adj_invert" => Some("adj_invert()"),
+        "vmask_ellipse" => Some("vmask_ellipse(cx, cy, rx, ry=rx, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")"),
+        "vmask_rect" => Some("vmask_rect(x, y, w, h, radius=0, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")"),
+        "vmask_bezier" => Some("vmask_bezier([((in_x,in_y),(ax,ay),(out_x,out_y)), ...], closed=true, op=\"combine\")"),
+        // [4] Transform, Layout & Layer Compositing Pipe Ops
+        "move" | "translate" => Some("layer | move(dx, dy)  # alias: translate(dx, dy)"),
+        "place" => Some("layer | place(at=anchor(\"top_left_safe\"|\"right_safe\"|\"center\"), dx=0, dy=0) or place(x, y)"),
+        "below" | "above" | "beside" => Some("layer | below(ref_layer, gap=16, align=\"left\"|\"center\"|\"right\")  # also above(...) / beside(...)"),
+        "inside" => Some("layer | inside(ref_layer, pad=20, align=\"center\"|\"top_left\")"),
+        "fit" => Some("layer | fit(w, h, mode=\"cover\"|\"contain\")"),
+        "resize" => Some("layer | resize(w=, h=, filter=\"lanczos\"|\"bilinear\")"),
+        "crop" => Some("layer | crop(x, y, w, h)"),
+        "flip" => Some("layer | flip(\"x\"|\"y\")"),
+        "rot" | "rotate" => Some("layer | rot(angle_deg)  # alias: rotate(angle_deg)"),
+        "perspective" => Some("layer | perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])  # [TL, TR, BR, BL] canvas quad"),
+        "warp" => Some("layer | warp(spline([...]), r=40, strength=0.6, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")"),
+        "named" => Some("layer | named(\"layer_id\")"),
+        "opacity" => Some("layer | opacity(0.0..1.0)"),
+        "fill_opacity" => Some("layer | fill_opacity(0.0..1.0)  # lowers interior fill (PSD iOpa) while keeping fx_* layer styles at full opacity"),
+        "blend" => Some("layer | blend(\"normal\"|\"multiply\"|\"screen\"|\"overlay\"|\"soft_light\"|\"lch_color\"|...)"),
+        "clip_to" => Some("layer | clip_to(base_layer)  # non-destructively clips alpha to base_layer (PSD clipping=1)"),
+        "clip_group" => Some("layer | clip_group(true|false)  # PSD `clbl` Blend Clipped Layers as Group"),
+        "knockout" => Some("layer | knockout(\"none\"|\"shallow\"|\"deep\")  # PSD `knko` Knockout"),
+        "color_tag" => Some("layer | color_tag(\"none\"|\"red\"|\"orange\"|\"yellow\"|\"green\"|\"blue\"|\"violet\"|\"gray\")  # PSD `lclr`"),
+        // [5] Selection, Matting & Masks
+        "magic_wand" => Some("layer | magic_wand((seed_x, seed_y), tol=0.12, aa=true)  # outputs alpha mask"),
+        "wand_cut" => Some("layer | wand_cut((seed_x, seed_y), tol=0.12, feather=1.0)  # removes contiguous background"),
+        "select_color" => Some("layer | select_color(\"#hex\", tol=0.15, aa=true)  # outputs global color-match alpha mask"),
+        "color_cut" => Some("layer | color_cut(\"#hex\", tol=0.15, feather=0.0)  # knocks out matching color globally"),
+        "chroma_key" => Some("layer | chroma_key(color=\"#00ff00\", tol=0.20, soft=0.08, despill=0.8)"),
+        "grow" => Some("layer | grow(radius_px)"),
+        "shrink" => Some("layer | shrink(radius_px)"),
+        "border" => Some("layer | border(width_px, color=\"#ffffff\")"),
+        "mask" => Some("layer | mask(mask_layer, invert=false, feather=0.0)"),
+        "vmask" => Some("layer | vmask([vmask_rect(...), vmask_ellipse(..., op=\"subtract\")], invert=false, even_odd=false)"),
+        // [6] PSD Non-Destructive Layer Styles (`lfx2`)
         "fx_shadow" => Some("layer | fx_shadow(blur=16, dist=10, angle=120, spread=0.1, color=\"#000000aa\", blend=\"multiply\", global=true)"),
         "fx_inner_shadow" => Some("layer | fx_inner_shadow(blur=10, dist=5, angle=120, choke=0.1, color=\"#00000088\", blend=\"multiply\")"),
         "fx_outer_glow" => Some("layer | fx_outer_glow(blur=18, spread=0.15, color=\"#38bdf8cc\", blend=\"screen\")"),
         "fx_inner_glow" => Some("layer | fx_inner_glow(blur=12, choke=0.05, color=\"#ffffff88\", center=false, blend=\"screen\")"),
-        "fx_stroke" => Some("layer | fx_stroke(size=3, color=\"#fbbf24\", pos=\"outside\"|\"inside\"|\"center\", stops=[(0,\"#38bdf8\"),(1,\"#a855f7\")])"),
+        "fx_stroke" => Some("layer | fx_stroke(size=3, color=\"#fbbf24\", pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=, pat_scale=100)"),
         "fx_color_overlay" => Some("layer | fx_color_overlay(color=\"#ff3366\", opacity=0.6, blend=\"overlay\")"),
         "fx_grad_overlay" => Some("layer | fx_grad_overlay(stops=[(0,\"#38bdf8\"),(1,\"#a855f7\")], angle=90, kind=\"linear\"|\"radial\", opacity=0.9)"),
+        "fx_pattern_overlay" => Some("layer | fx_pattern_overlay(\"checker\", opacity=0.8, blend=\"overlay\", scale=100, angle=0, phase=(0,0))"),
         "fx_bevel" => Some("layer | fx_bevel(size=6, depth=120, soften=1, angle=120, altitude=30, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")"),
         "fx_satin" => Some("layer | fx_satin(blur=14, dist=11, angle=19, color=\"#00000066\", opacity=0.5, invert=true)"),
-        "define_pattern" => Some("define_pattern(\"checker\", tile_layer, w=, h=, id=)"),
-        "pattern_fill" => Some("pattern_fill(\"checker\", w=, h=, scale=100, angle=0, phase=(0,0), align=true)"),
-        "fx_pattern_overlay" => Some("layer | fx_pattern_overlay(\"checker\", opacity=0.8, blend=\"overlay\", scale=100, angle=0, phase=(0,0))"),
+        "bake_styles" => Some("layer | bake_styles()  # rasterizes non-destructive lfx2 styles & masks into pixels"),
+        // [7] Pixel Filters & GIMP Paint Engine
+        "levels" => Some("layer | levels(black=0, gamma=1.0, white=255)"),
+        "curves" => Some("layer | curves([(0,0), (128,145), (255,255)])"),
+        "color_balance" => Some("layer | color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))"),
+        "hsl" => Some("layer | hsl(h=0, s=0.0, l=0.0)"),
+        "temp" => Some("layer | temp(shift=-100..100)"),
+        "vignette" => Some("layer | vignette(strength=0.4, radius=0.7)"),
+        "grain" => Some("layer | grain(amount=0.02, seed=1)"),
+        "blur" => Some("layer | blur(radius_px)"),
+        "sharpen" => Some("layer | sharpen(amount=1.0, radius=1.0)"),
+        "shadow" => Some("layer | shadow(blur=24, dx=0, dy=12, color=\"#00000088\")"),
+        "stroke_out" => Some("layer | stroke_out(width_px, color=\"#ffffff\")"),
+        "stroke" => Some("layer | stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"mandala:8\")"),
+        "smudge" => Some("layer | smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=\"#hex\", merged=false, taper=(0.1,0.3))"),
+        "heal" => Some("layer | heal(at=(x, y), from=(src_x, src_y), r=16)"),
+        "heal_line" => Some("layer | heal_line(path, offset=(dx, dy), r=12)"),
+        "clone" => Some("layer | clone(path, offset=(dx, dy), brush=brush(r=16), aligned=true)"),
+        "dodge" | "burn" => Some("layer | dodge(path, r=20, exposure=0.5, range=\"midtones\"|\"shadows\"|\"highlights\")  # or burn(...)"),
+        "convolve" => Some("layer | convolve(path, mode=\"blur\"|\"sharpen\", r=12, rate=0.5)"),
+        "erase" => Some("layer | erase(path, r=16, hard=0.5, opacity=1.0)"),
         _ => None,
     }
 }
 
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
-    match topic.trim().to_ascii_lowercase().as_str() {
+    let key = topic.trim();
+    match key.to_ascii_lowercase().as_str() {
+        "all" | "ops" | "catalog" => Ok(SPEC_ALL_CATALOG),
         "blend" => Ok("Blend topic (GIMP 2.10/3.0 parity):\n- RGB_LINEAR blend_space: normal (UNION), multiply, add, subtract, divide, darken, lighten (CLIP_TO_BACKDROP on layers).\n- RGB_PERCEPTUAL (sRGB) blend_space: screen, overlay, soft_light (Pegtop), hard_light, dodge, burn, diff, exclusion, grain_extract, grain_merge, vivid_light, pin_light, linear_light, linear_burn, hard_mix, hsv_hue, hsv_saturation, hsl_color, hsv_value.\n- CIE 1976 LAB (D50) blend_space: lch_hue, lch_chroma, lch_color, lch_lightness."),
-        "color" => Ok("Color topic: levels(black=0..255, gamma=0.1..5.0, white=0..255) | curves([(in,out),...]) | hsl(h=-180..180, s=-1..1, l=-1..1) | temp(k=-100..100)."),
-        "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\"). String concat: \"#\" + str(i)."),
-        "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
+        "color" => Ok("Color topic (destructive per-layer grading; for non-destructive PSD adjustment layers see topic=\"adj\"):\n- `levels(black=0..255, gamma=0.1..5.0, white=0..255)`\n- `curves([(in,out),...])` (GIMP 4-neighbor spline in perceptual sRGB)\n- `color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))`\n- `hsl(h=-180..180, s=-1..1, l=-1..1)` | `temp(k=-100..100)` | `vignette(strength, radius)` | `grain(amount, seed)`."),
+        "adj" | "adjustments" => Ok("PSD Non-Destructive Adjustment Layers topic (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`nvrt`):\n- `adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=(b,g,w), g=, b=)`\n- `adj_curves(pts=[(0,0),(128,145),(255,255)], r=, g=, b=)`\n- `adj_hsl(h=0, s=0, l=0, colorize=false, reds=(dh,ds,dl), yellows=, greens=, cyans=, blues=, magentas=)`\n- `adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)`\n- `adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))`\n- `adj_exposure(exp=0.0, offset=0.0, gamma=1.0)` | `adj_photo_filter(color=\"#ec8a00\", density=0.25)` | `adj_black_white(...)` | `adj_invert()`\n- Scope with `| clip_to(base_layer)`, `| mask(m)`, `| vmask(...)`, or place inside `group([...], isolated=true)`."),
+        "vmask" | "vector" => Ok("Bezier Vector Masks (`vmsk`/`vsms`) & Compositing Flags topic:\n- Builders: `vmask_ellipse(cx, cy, rx, ry, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")`, `vmask_rect(x, y, w, h, radius=0, op=)`, `vmask_bezier([((ix,iy),(ax,ay),(ox,oy)), ...], closed=true, op=)`.\n- Attach to any raster, fill, shape, or adjustment layer: `layer | vmask([sp1, sp2], invert=false, even_odd=false)` (saved as 26-byte 8.24 fixed-point PSD `vmsk` records).\n- Advanced PSD compositing flags: `layer | clip_group(true|false)` (`clbl`), `layer | knockout(\"none\"|\"shallow\"|\"deep\")` (`knko`), `layer | color_tag(\"red\")` (`lclr`)."),
+        "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\") | badge_pill(str, bg=, fg=, stroke=, size=16, pad=(14,6)). String concat: \"#\" + str(i)."),
+        "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Vector mask: `layer | vmask(vmask_rect(16, 16, 200, 120, radius=20))`\n3. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
-        "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic (v0.9):\n- 64-Bit Large Document PSB (`version=2`, up to `300,000x300,000` px) & PSD (`version=1`) Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3` (`VirtualMemoryArrayList` across Bitmap/Gray/Indexed/RGB/CMYK/Lab/Multichannel, 1/8/16/32-bit, Raw/RLE/ZIP/ZIP-Pred), `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Pttn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`."),
+        "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Tools: `stroke(...)`, `smudge(...)` (Accum_t = rate*Accum_{t-1} + (1-rate)*I_under), `heal(...)` / `heal_line(...)` (500-iter SOR Poisson Laplace), `clone(...)`, `dodge(...)`, `burn(...)`, `convolve(...)`, `erase(...)`."),
+        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic (v0.9):\n- 64-Bit Large Document PSB (`version=2`, up to `300,000x300,000` px) & PSD (`version=1`) Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3`, `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Ptrn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`."),
         "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) & Patterns (`Patt` / `PtFl`) topic:\n- `define_pattern(\"name\", tile_layer, w=, h=, id=)` registers a `Patt` pattern; `pattern_fill(\"name\", scale=100, angle=0, phase=(0,0), align=true)` creates a non-destructive `PtFl` Pattern Fill layer.\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles.\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`, `fx_pattern_overlay(\"name\", opacity=, blend=, scale=, angle=, phase=)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(...)`, `fx_satin(...)`, plus `bake_styles()`."),
-        "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
+        "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` & `color_cut(\"#hex\", tol=0.15)` knock out background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
-        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd, io, fx")),
+        other => {
+            if let Some(sig) = op_usage_hint(other) {
+                Ok(sig)
+            } else {
+                Err(format!(
+                    "Unknown spec topic or operator '{key}'. Available topics: all, ops, blend, color, adj, vmask, select, warp, text, mask, group, paint, psd, io, fx (or pass any of the 105 operator names)."
+                ))
+            }
+        }
     }
 }
 
@@ -3169,5 +3374,57 @@ badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_ov
         assert!(p_orig[0] > 220 && p_reload[0] > 220, "orig={p_orig:?}, reload={p_reload:?}");
         assert!((i32::from(p_orig[0]) - i32::from(p_reload[0])).abs() <= 2);
     }
-}
 
+    #[test]
+    fn all_105_operators_have_catalog_hint_and_gbnf_coverage() {
+        let top_level_fns = [
+            "sin", "cos", "sqrt", "abs", "str", "range", "canvas", "guide", "global_light", "del",
+            "define_pattern", "pattern_fill", "import_psd", "group", "anchor", "brush", "line",
+            "spline", "bezier", "arc", "along_alpha", "open", "brush_tex", "layer", "rect",
+            "ellipse", "gradient", "text", "adj_levels", "adj_curves", "adj_hsl",
+            "adj_color_balance", "adj_channel_mixer", "adj_exposure", "adj_photo_filter",
+            "adj_black_white", "adj_invert", "vmask_ellipse", "vmask_rect", "vmask_bezier",
+            "badge_pill",
+        ];
+        let pipe_ops = [
+            "move", "translate", "named", "clip_to", "fit", "resize", "perspective", "magic_wand",
+            "wand_cut", "select_color", "color_cut", "chroma_key", "grow", "shrink", "border",
+            "color_balance", "vignette", "grain", "warp", "crop", "flip", "rot", "rotate", "place",
+            "below", "above", "beside", "inside", "opacity", "fill_opacity", "fx_shadow",
+            "fx_inner_shadow", "fx_outer_glow", "fx_inner_glow", "fx_stroke", "fx_color_overlay",
+            "fx_pattern_overlay", "fx_grad_overlay", "fx_bevel", "fx_satin", "bake_styles",
+            "blend", "clip_group", "knockout", "color_tag", "vmask", "mask", "levels", "curves",
+            "hsl", "temp", "blur", "sharpen", "shadow", "stroke_out", "stroke", "smudge", "heal",
+            "heal_line", "clone", "dodge", "burn", "convolve", "erase",
+        ];
+        assert_eq!(top_level_fns.len(), 41);
+        assert_eq!(pipe_ops.len(), 64);
+        assert_eq!(top_level_fns.len() + pipe_ops.len(), 105);
+
+        let all_cat = spec_topic("all").expect("topic=all");
+        assert!(spec_topic("adj").expect("topic=adj").contains("adj_channel_mixer"));
+        assert!(spec_topic("vmask").expect("topic=vmask").contains("vmask_bezier"));
+        assert!(spec_topic("io").expect("topic=io").contains("300,000x300,000"));
+
+        for &op in top_level_fns.iter().chain(pipe_ops.iter()) {
+            assert!(
+                op_usage_hint(op).is_some(),
+                "Missing op_usage_hint for '{op}'"
+            );
+            assert!(
+                spec_topic(op).is_ok(),
+                "Direct spec_topic('{op}') operator lookup failed"
+            );
+            assert!(
+                all_cat.contains(op),
+                "Complete catalog (topic=all) missing operator '{op}'"
+            );
+        }
+        for &pop in &pipe_ops {
+            assert!(
+                SPEC_PIPE_GBNF.contains(&format!("\"{pop}\"")),
+                "GBNF pipe-op rule missing '\"{pop}\"'"
+            );
+        }
+    }
+}
