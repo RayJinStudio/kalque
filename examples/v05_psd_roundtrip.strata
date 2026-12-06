@@ -1,0 +1,12 @@
+# Strata v0.5.0 Self-Contained Multi-Layer PSD Import & Non-Destructive Edit Showcase
+# Imports `examples/demo_card.psd` (containing nested `lsct` groups, `luni` UTF-16BE Chinese layer names & `clipping=1` masks)
+import_psd("demo_card.psd")
+
+# Directly edit imported PSD layers/groups by their original Chinese/English layer names!
+主视觉卡片 = 主视觉卡片
+  | move(0, -10)
+  | color_balance(highlights=(0.14, 0.05, -0.05), preserve_lum=true)
+  | shadow(blur=28, dy=16)
+
+状态标签 = badge_pill("IMPORTED FROM .PSD · EDITED IN STRATA v0.5", size=14, color="#34d399", bg="#064e3bcc")
+  | below(副标题, gap=24)

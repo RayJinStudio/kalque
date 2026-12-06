@@ -1,13 +1,15 @@
 ---
 name: strata
-description: Create, composite, retouch, matte/chroma-key, perspective-warp, liquify, paint/smudge/stamp-texture, group, clip-mask, visually lint, and export multi-layer 2D graphics (.png, .webp, .jpg/.jpeg, PackBits RLE layered .psd, .svg, GIMP .gbr) in milliseconds using Strata v0.4 (pure-Rust & zero-install npx WASM headless image compositor & brush engine for AI agents).
+description: Create, import/edit multi-channel .psd/.psb layer stacks, composite, retouch, matte/chroma-key, perspective-warp, liquify, paint/smudge/stamp-texture, group, clip-mask, visually lint, and export 2D graphics (.png, .webp, .jpg/.jpeg, PackBits RLE layered .psd, .svg, GIMP .gbr) using Strata v0.5 (pure-Rust & zero-install npx WASM headless GIMP-parity engine).
 ---
 
-# Strata v0.4 — Headless 2D Compositing, Texture Brush, WebP/SVG & WASM Skill
+# Strata v0.5 — Headless 2D Compositing, Multi-Channel PSD/PSB Import & Brush Skill
 
-Strata replaces 600 MB+ desktop GIMP / fragile Python Pillow coordinate math with `Strata-Pipe` v0.4: `def` macros, `[... for i in range(n)]` comprehensions, `group([...])` layer groups, `clip_to(...)` clipping masks, studio `chroma_key` / `magic_wand` selection & alpha morphology (`grow`/`shrink`/`border`), 8-DOF 4-point `perspective` homography mockups, fold-free `warp` liquify brushes, wet/dry `smudge`, Laplace `heal`, custom image/SVG/`.gbr` texture brushes (`brush_tex`), native PNG/JPEG/WebP/SVG/GBR/PackBits-RLE-PSD I/O, and 6 automatic 2D visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`).
+Strata replaces 600 MB+ desktop GIMP / fragile Python Pillow scripts with `Strata-Pipe` v0.5:
+- **Multi-Channel PSD/PSB Import (`import_psd` & `open(..., layer=, channel=)`)**: Decodes PSD v1 & PSB v2 (`1`/`8`/`16`/`32`-bit; `Bitmap`, `Grayscale`, `Indexed`, `RGB`, `CMYK`, `Lab`, `Duotone`, `Multichannel`; `Raw`, `PackBits RLE`, `ZIP`, `ZIP-Predictor`), preserving nested `lsct` layer groups, `luni` Unicode names, `clip_to` clipping masks, `-2` user layer masks, and spot channels.
+- **1:1 GIMP Core Math Parity**: Per-mode blend spaces (`RGB_LINEAR`, `RGB_PERCEPTUAL`, `CIE LAB`), `CLIP_TO_BACKDROP` vs. `UNION`, oversampled pseudo-Gaussian brushes, straight-linear `smudge` (`no_erasing`), perceptual `R'G'B'A` SOR Laplace `heal`, `dodge`/`burn`, `convolve`, `color_balance`, 4-knot Bézier `curves`, `chroma_key`, 4-point `perspective`, and `warp` liquify.
 
-## 1. Zero-Install `npx` or Native MCP Server Setup (4 Tools, < 900 Tokens)
+## MCP Server Setup (4 Tools, < 900 Tokens)
 
 ```json
 {
@@ -18,20 +20,4 @@ Strata replaces 600 MB+ desktop GIMP / fragile Python Pillow coordinate math wit
     }
   }
 }
-```
-
-(Or point `"command"` directly to the native `strata-mcp` binary.)
-
-Tools:
-- `eval` — Transactional `Strata-Pipe` v0.4 evaluation (`strict: true` rolls back overflow failures), returning compact layer diffs + inline `image/png`, `image/webp`, or `image/jpeg` preview when `out` includes `.png`/`.webp`/`.jpg`.
-- `inspect` — Read-only visual lint report, per-layer audit, or on-demand topic spec (`blend | color | select | warp | text | mask | group | paint | psd | io`).
-- `tx` — Instant CoW snapshot state control (`checkpoint`, `rollback`, `undo`, `reset`).
-- `export` — Export `.png`, `.webp`, `.jpg`/`.jpeg`, PackBits RLE compressed layered Adobe Photoshop `.psd` (`8BPS`), `.svg`, or GIMP v2 `.gbr` brush files.
-
-## 2. CLI Quickstart
-
-```bash
-strata spec
-strata spec --topic paint
-npx @strata-gfx/strata eval --strict --out showcase.webp --out showcase.psd examples/v04_svg_webp_texbrush.strata
 ```

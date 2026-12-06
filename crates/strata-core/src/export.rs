@@ -1,6 +1,6 @@
-//! Multi-format exporters: PNG, JPEG, Lossless WebP (`.webp`), PackBits RLE Adobe `.psd` (`8BPS`), GIMP `.gbr`, and `.svg`.
+//! Multi-format exporters: PNG, JPEG, Lossless WebP (`.webp`), PackBits RLE Adobe `.psd` (`8BPS` with `luni` Unicode & `lsct` groups), GIMP `.gbr`, and `.svg`.
 
-use crate::scene::{union_children_bbox, CanvasScene, Layer, LayerKind};
+use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::shapes::encode_gbr_v2_bytes;
 use crate::tile::TileSurface;
 use std::path::Path;
@@ -91,19 +91,16 @@ pub fn packbits_encode_row(row: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(n + (n / 128) + 2);
     let mut i = 0;
     while i < n {
-        // Check for a run of >= 3 identical bytes (or 2 at end)
         let b = row[i];
         let mut run = 1;
         while i + run < n && row[i + run] == b && run < 128 {
             run += 1;
         }
         if run >= 3 || (run == 2 && i + 2 == n) {
-            // Header = -(run - 1) as i8 => 257 - run as u8
             out.push((257 - run) as u8);
             out.push(b);
             i += run;
         } else {
-            // Collect literal run up to 128 bytes, stopping before any 3-byte repeat run
             let lit_start = i;
             let mut lit_len = 0;
             while i < n && lit_len < 128 {
@@ -120,11 +117,11 @@ pub fn packbits_encode_row(row: &[u8]) -> Vec<u8> {
     out
 }
 
-/// PackBits RLE scanline decoder (used for PSD verification tests).
+/// PackBits RLE scanline decoder (`decode_packbits` in GIMP `psd-util.c`).
 pub fn packbits_decode_row(encoded: &[u8], expected_len: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(expected_len);
     let mut i = 0;
-    while i < encoded.len() {
+    while i < encoded.len() && out.len() < expected_len {
         let hdr = encoded[i] as i8;
         i += 1;
         if hdr >= 0 {
@@ -132,7 +129,8 @@ pub fn packbits_decode_row(encoded: &[u8], expected_len: usize) -> Result<Vec<u8
             if i + count > encoded.len() {
                 return Err("Truncated PackBits literal run".to_string());
             }
-            out.extend_from_slice(&encoded[i..i + count]);
+            let take = count.min(expected_len - out.len());
+            out.extend_from_slice(&encoded[i..i + take]);
             i += count;
         } else if hdr != -128 {
             let count = (1 - isize::from(hdr)) as usize;
@@ -141,7 +139,8 @@ pub fn packbits_decode_row(encoded: &[u8], expected_len: usize) -> Result<Vec<u8
             }
             let val = encoded[i];
             i += 1;
-            out.resize(out.len() + count, val);
+            let take = count.min(expected_len - out.len());
+            out.resize(out.len() + take, val);
         }
     }
     Ok(out)
@@ -149,7 +148,7 @@ pub fn packbits_decode_row(encoded: &[u8], expected_len: usize) -> Result<Vec<u8
 
 fn encode_psd_rle_channel(plane: &[u8], width: usize, height: usize) -> Vec<u8> {
     if width == 0 || height == 0 {
-        return 0_u16.to_be_bytes().to_vec(); // compression = 0 (empty)
+        return 0_u16.to_be_bytes().to_vec();
     }
     let mut rows: Vec<Vec<u8>> = Vec::with_capacity(height);
     let mut total_payload = 0_usize;
@@ -160,7 +159,7 @@ fn encode_psd_rle_channel(plane: &[u8], width: usize, height: usize) -> Vec<u8> 
         rows.push(rle);
     }
     let mut blob = Vec::with_capacity(2 + height * 2 + total_payload);
-    blob.extend_from_slice(&1_u16.to_be_bytes()); // compression = 1 (PackBits RLE!)
+    blob.extend_from_slice(&1_u16.to_be_bytes()); // compression = 1 (PackBits RLE)
     for r in &rows {
         blob.extend_from_slice(&(r.len() as u16).to_be_bytes());
     }
@@ -170,40 +169,93 @@ fn encode_psd_rle_channel(plane: &[u8], width: usize, height: usize) -> Vec<u8> 
     blob
 }
 
-fn flatten_psd_layers(layers: &[Layer], ox: i32, oy: i32, out: &mut Vec<Layer>) {
+enum PsdExportEntry<'a> {
+    GroupEndMarker,
+    GroupStartHeader {
+        layer: &'a Layer,
+        isolated: bool,
+    },
+    Leaf {
+        layer: &'a Layer,
+        ox: i32,
+        oy: i32,
+    },
+}
+
+fn collect_psd_entries<'a>(layers: &'a [Layer], ox: i32, oy: i32, out: &mut Vec<PsdExportEntry<'a>>) {
     for l in layers {
         if l.is_helper {
             continue;
         }
         match &l.kind {
-            LayerKind::Group { children, .. } if l.surface.allocated_tile_count() == 0 => {
-                if let Some([gx, gy, gw, gh]) = union_children_bbox(children) {
-                    let mut group_surf = TileSurface::new(gw.max(1) as u32, gh.max(1) as u32);
-                    crate::scene::composite_layer_list(&mut group_surf, children, -gx, -gy);
-                    let mut baked = l.clone();
-                    baked.surface = group_surf;
-                    baked.x = l.x + ox + gx;
-                    baked.y = l.y + oy + gy;
-                    out.push(baked);
-                }
+            // Unbaked `Group` -> emit native Photoshop/GIMP `lsct` section divider pair (`type = 3` .. children .. `type = 1`)!
+            LayerKind::Group { children, isolated } if l.surface.allocated_tile_count() == 0 => {
+                out.push(PsdExportEntry::GroupEndMarker);
+                collect_psd_entries(children, ox + l.x, oy + l.y, out);
+                out.push(PsdExportEntry::GroupStartHeader {
+                    layer: l,
+                    isolated: *isolated,
+                });
             }
             _ => {
-                let mut cloned = l.clone();
-                cloned.x += ox;
-                cloned.y += oy;
-                out.push(cloned);
+                out.push(PsdExportEntry::Leaf { layer: l, ox, oy });
             }
         }
     }
 }
 
-/// Encode a PackBits RLE-compressed multi-layer Adobe Photoshop `.psd` file (`8BPS` v1).
+fn append_luni_tagged_block(extra: &mut Vec<u8>, name: &str) {
+    let utf16: Vec<u16> = name.encode_utf16().collect();
+    let mut data = Vec::with_capacity(4 + utf16.len() * 2);
+    data.extend_from_slice(&(utf16.len() as u32).to_be_bytes());
+    for u in utf16 {
+        data.extend_from_slice(&u.to_be_bytes());
+    }
+    if data.len() % 4 != 0 {
+        let pad = 4 - (data.len() % 4);
+        data.resize(data.len() + pad, 0);
+    }
+    extra.extend_from_slice(b"8BIM");
+    extra.extend_from_slice(b"luni");
+    extra.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    extra.extend_from_slice(&data);
+}
+
+fn append_lsct_tagged_block(extra: &mut Vec<u8>, group_type: u32, section_blend: Option<&[u8; 4]>) {
+    extra.extend_from_slice(b"8BIM");
+    extra.extend_from_slice(b"lsct");
+    if let Some(bkey) = section_blend {
+        extra.extend_from_slice(&12_u32.to_be_bytes());
+        extra.extend_from_slice(&group_type.to_be_bytes());
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(bkey);
+    } else {
+        extra.extend_from_slice(&4_u32.to_be_bytes());
+        extra.extend_from_slice(&group_type.to_be_bytes());
+    }
+}
+
+fn append_pascal_name_padded4(extra: &mut Vec<u8>, name: &str) {
+    let ascii: Vec<u8> = name
+        .bytes()
+        .map(|b| if b.is_ascii() { b } else { b'_' })
+        .take(255)
+        .collect();
+    let nlen = ascii.len();
+    extra.push(nlen as u8);
+    extra.extend_from_slice(&ascii);
+    let pad = (4 - ((1 + nlen) % 4)) % 4;
+    extra.resize(extra.len() + pad, 0);
+}
+
+/// Encode a PackBits RLE-compressed multi-layer Adobe Photoshop `.psd` file (`8BPS` v1),
+/// preserving nested `lsct` layer groups, `luni` UTF-16BE Unicode names, blend modes, and clipping flags!
 pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     let st = &scene.current;
     let cw = st.width;
     let ch = st.height;
-    let mut psd_layers = Vec::new();
-    flatten_psd_layers(&st.layers, 0, 0, &mut psd_layers);
+    let mut entries = Vec::new();
+    collect_psd_entries(&st.layers, 0, 0, &mut entries);
 
     let mut out = Vec::new();
     out.extend_from_slice(b"8BPS");
@@ -215,85 +267,149 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     out.extend_from_slice(&8_u16.to_be_bytes());
     out.extend_from_slice(&3_u16.to_be_bytes());
 
-    out.extend_from_slice(&0_u32.to_be_bytes());
-    out.extend_from_slice(&0_u32.to_be_bytes());
+    out.extend_from_slice(&0_u32.to_be_bytes()); // Color Mode Data
+    out.extend_from_slice(&0_u32.to_be_bytes()); // Image Resources
 
     let mut layer_info = Vec::new();
-    let layer_count = psd_layers.len() as i16;
+    let layer_count = entries.len() as i16;
     layer_info.extend_from_slice(&(-layer_count).to_be_bytes());
 
-    let mut channel_blobs: Vec<[Vec<u8>; 4]> = Vec::with_capacity(psd_layers.len());
+    let mut channel_blobs: Vec<[Vec<u8>; 4]> = Vec::with_capacity(entries.len());
 
-    for layer in &psd_layers {
-        let x0 = layer.x.clamp(0, cw as i32);
-        let y0 = layer.y.clamp(0, ch as i32);
-        let x1 = (layer.x + layer.surface.width as i32).clamp(x0, cw as i32);
-        let y1 = (layer.y + layer.surface.height as i32).clamp(y0, ch as i32);
-        let lw = (x1 - x0).max(0) as usize;
-        let lh = (y1 - y0).max(0) as usize;
+    for entry in &entries {
+        match entry {
+            PsdExportEntry::GroupEndMarker => {
+                let empty_ch = encode_psd_rle_channel(&[], 0, 0);
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&4_u16.to_be_bytes());
+                for ch_id in [0_i16, 1, 2, -1] {
+                    layer_info.extend_from_slice(&ch_id.to_be_bytes());
+                    layer_info.extend_from_slice(&(empty_ch.len() as u32).to_be_bytes());
+                }
+                layer_info.extend_from_slice(b"8BIM");
+                layer_info.extend_from_slice(b"norm");
+                layer_info.push(255);
+                layer_info.push(0);
+                layer_info.push(0x18); // pixel data irrelevant flag (`psd-export.c`)
+                layer_info.push(0);
 
-        let mut r_raw = Vec::with_capacity(lw * lh);
-        let mut g_raw = Vec::with_capacity(lw * lh);
-        let mut b_raw = Vec::with_capacity(lw * lh);
-        let mut a_raw = Vec::with_capacity(lw * lh);
-        for gy in y0..y1 {
-            for gx in x0..x1 {
-                let srgb = layer
-                    .surface
-                    .get(gx - layer.x, gy - layer.y)
-                    .to_srgb8_dithered(gx as usize, gy as usize);
-                r_raw.push(srgb.0[0]);
-                g_raw.push(srgb.0[1]);
-                b_raw.push(srgb.0[2]);
-                a_raw.push(srgb.0[3]);
+                let mut extra = Vec::new();
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                append_pascal_name_padded4(&mut extra, "</Layer group>");
+                append_luni_tagged_block(&mut extra, "</Layer group>");
+                append_lsct_tagged_block(&mut extra, 3, None);
+
+                layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+                layer_info.extend_from_slice(&extra);
+                channel_blobs.push([empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
+            }
+            PsdExportEntry::GroupStartHeader { layer, isolated } => {
+                let empty_ch = encode_psd_rle_channel(&[], 0, 0);
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                layer_info.extend_from_slice(&4_u16.to_be_bytes());
+                for ch_id in [0_i16, 1, 2, -1] {
+                    layer_info.extend_from_slice(&ch_id.to_be_bytes());
+                    layer_info.extend_from_slice(&(empty_ch.len() as u32).to_be_bytes());
+                }
+                let is_pass_through = !*isolated
+                    && matches!(layer.blend_mode, crate::color::BlendMode::Normal)
+                    && (layer.opacity - 1.0).abs() < 1e-5;
+                let section_key: &[u8; 4] = if is_pass_through {
+                    b"pass"
+                } else {
+                    layer.blend_mode.psd_key()
+                };
+                layer_info.extend_from_slice(b"8BIM");
+                layer_info.extend_from_slice(b"norm");
+                let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                layer_info.push(op_u8);
+                layer_info.push(u8::from(layer.clip_to.is_some()));
+                let flags: u8 = 0x18 | if layer.visible { 0 } else { 0x02 };
+                layer_info.push(flags);
+                layer_info.push(0);
+
+                let mut extra = Vec::new();
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                append_pascal_name_padded4(&mut extra, &layer.name);
+                append_luni_tagged_block(&mut extra, &layer.name);
+                append_lsct_tagged_block(&mut extra, 1, Some(section_key));
+
+                layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+                layer_info.extend_from_slice(&extra);
+                channel_blobs.push([empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
+            }
+            PsdExportEntry::Leaf { layer, ox, oy } => {
+                let gx_base = layer.x + *ox;
+                let gy_base = layer.y + *oy;
+                let x0 = gx_base.clamp(0, cw as i32);
+                let y0 = gy_base.clamp(0, ch as i32);
+                let x1 = (gx_base + layer.surface.width as i32).clamp(x0, cw as i32);
+                let y1 = (gy_base + layer.surface.height as i32).clamp(y0, ch as i32);
+                let lw = (x1 - x0).max(0) as usize;
+                let lh = (y1 - y0).max(0) as usize;
+
+                let mut r_raw = Vec::with_capacity(lw * lh);
+                let mut g_raw = Vec::with_capacity(lw * lh);
+                let mut b_raw = Vec::with_capacity(lw * lh);
+                let mut a_raw = Vec::with_capacity(lw * lh);
+                for gy in y0..y1 {
+                    for gx in x0..x1 {
+                        let srgb = layer
+                            .surface
+                            .get(gx - gx_base, gy - gy_base)
+                            .to_srgb8_dithered(gx as usize, gy as usize);
+                        r_raw.push(srgb.0[0]);
+                        g_raw.push(srgb.0[1]);
+                        b_raw.push(srgb.0[2]);
+                        a_raw.push(srgb.0[3]);
+                    }
+                }
+
+                let r_rle = encode_psd_rle_channel(&r_raw, lw, lh);
+                let g_rle = encode_psd_rle_channel(&g_raw, lw, lh);
+                let b_rle = encode_psd_rle_channel(&b_raw, lw, lh);
+                let a_rle = encode_psd_rle_channel(&a_raw, lw, lh);
+
+                layer_info.extend_from_slice(&y0.to_be_bytes());
+                layer_info.extend_from_slice(&x0.to_be_bytes());
+                layer_info.extend_from_slice(&y1.to_be_bytes());
+                layer_info.extend_from_slice(&x1.to_be_bytes());
+
+                layer_info.extend_from_slice(&4_u16.to_be_bytes());
+                for (ch_id, blob) in [(0_i16, &r_rle), (1, &g_rle), (2, &b_rle), (-1, &a_rle)] {
+                    layer_info.extend_from_slice(&ch_id.to_be_bytes());
+                    layer_info.extend_from_slice(&(blob.len() as u32).to_be_bytes());
+                }
+
+                layer_info.extend_from_slice(b"8BIM");
+                layer_info.extend_from_slice(layer.blend_mode.psd_key());
+                let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                layer_info.push(op_u8);
+                layer_info.push(u8::from(layer.clip_to.is_some()));
+                let flags: u8 = if layer.visible { 0 } else { 0x02 };
+                layer_info.push(flags);
+                layer_info.push(0);
+
+                let mut extra = Vec::new();
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                extra.extend_from_slice(&0_u32.to_be_bytes());
+                append_pascal_name_padded4(&mut extra, &layer.name);
+                append_luni_tagged_block(&mut extra, &layer.name);
+
+                layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+                layer_info.extend_from_slice(&extra);
+
+                channel_blobs.push([r_rle, g_rle, b_rle, a_rle]);
             }
         }
-
-        let r_rle = encode_psd_rle_channel(&r_raw, lw, lh);
-        let g_rle = encode_psd_rle_channel(&g_raw, lw, lh);
-        let b_rle = encode_psd_rle_channel(&b_raw, lw, lh);
-        let a_rle = encode_psd_rle_channel(&a_raw, lw, lh);
-
-        layer_info.extend_from_slice(&y0.to_be_bytes());
-        layer_info.extend_from_slice(&x0.to_be_bytes());
-        layer_info.extend_from_slice(&y1.to_be_bytes());
-        layer_info.extend_from_slice(&x1.to_be_bytes());
-
-        layer_info.extend_from_slice(&4_u16.to_be_bytes());
-        for (ch_id, blob) in [(0_i16, &r_rle), (1, &g_rle), (2, &b_rle), (-1, &a_rle)] {
-            layer_info.extend_from_slice(&ch_id.to_be_bytes());
-            layer_info.extend_from_slice(&(blob.len() as u32).to_be_bytes());
-        }
-
-        layer_info.extend_from_slice(b"8BIM");
-        layer_info.extend_from_slice(layer.blend_mode.psd_key());
-        let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-        layer_info.push(op_u8);
-        let clip_byte: u8 = if layer.clip_to.is_some() { 1 } else { 0 };
-        layer_info.push(clip_byte);
-        let flags: u8 = if layer.visible { 0 } else { 0x02 };
-        layer_info.push(flags);
-        layer_info.push(0);
-
-        let mut extra = Vec::new();
-        extra.extend_from_slice(&0_u32.to_be_bytes());
-        extra.extend_from_slice(&0_u32.to_be_bytes());
-        let name_bytes: Vec<u8> = layer
-            .name
-            .bytes()
-            .filter(|b| b.is_ascii())
-            .take(255)
-            .collect();
-        let nlen = name_bytes.len();
-        extra.push(nlen as u8);
-        extra.extend_from_slice(&name_bytes);
-        let pad = (4 - ((1 + nlen) % 4)) % 4;
-        extra.resize(extra.len() + pad, 0);
-
-        layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
-        layer_info.extend_from_slice(&extra);
-
-        channel_blobs.push([r_rle, g_rle, b_rle, a_rle]);
     }
 
     for planes in &channel_blobs {
@@ -306,7 +422,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     }
 
     let mut lmi_section = Vec::new();
-    if !psd_layers.is_empty() {
+    if !entries.is_empty() {
         lmi_section.extend_from_slice(&(layer_info.len() as u32).to_be_bytes());
         lmi_section.extend_from_slice(&layer_info);
         lmi_section.extend_from_slice(&0_u32.to_be_bytes());

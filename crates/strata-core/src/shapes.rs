@@ -174,6 +174,9 @@ pub fn load_image_bytes_sized(
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return decode_webp_bytes(bytes, hint_path);
     }
+    if bytes.starts_with(b"8BPS") {
+        return crate::psd::load_psd_merged_surface(bytes, hint_path, target_w, target_h);
+    }
     if bytes.len() >= 28 && &bytes[20..24] == b"GIMP" {
         return decode_gbr_bytes(bytes, hint_path);
     }
@@ -194,9 +197,10 @@ pub fn load_image_bytes_sized(
         "png" => decode_png_bytes(bytes, hint_path),
         "jpg" | "jpeg" => decode_jpeg_bytes(bytes, hint_path),
         "webp" => decode_webp_bytes(bytes, hint_path),
+        "psd" | "psb" => crate::psd::load_psd_merged_surface(bytes, hint_path, target_w, target_h),
         "gbr" => decode_gbr_bytes(bytes, hint_path),
         _ => Err(format!(
-            "Unsupported image format '{}' (supported: .png, .jpg/.jpeg, .webp, .svg, .gbr)",
+            "Unsupported image format '{}' (supported: .png, .jpg/.jpeg, .webp, .svg, .psd/.psb, .gbr)",
             hint_path.display()
         )),
     }
