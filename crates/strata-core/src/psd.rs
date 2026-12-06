@@ -1,5 +1,6 @@
 //! GIMP-parity Multi-Channel Adobe Photoshop `.psd` (`version = 1`) & `.psb` (`version = 2`) Layer Parser & Importer
-//! (clean-room Rust implementation modeled 1-to-1 on GIMP's `plug-ins/file-psd/psd-load.c`, `psd-layer-res-load.c`, and `psd-util.c`).
+//! (clean-room Rust implementation modeled 1-to-1 on GIMP's `plug-ins/file-psd/psd-load.c`, `psd-layer-res-load.c`,
+//! `psd-image-res-load.c`, and `psd-util.c`).
 //!
 //! Supported PSD/PSB capabilities:
 //! - File formats: PSD v1 (32-bit block/2-byte RLE lengths) & PSB v2 Large Document Format (64-bit block/4-byte RLE lengths)
@@ -8,9 +9,12 @@
 //!   `Multichannel (7)`, `Duotone (8)`, and `CIE L*a*b* (9)`
 //! - All 4 `PSDCompressMode`s: `Raw (0)`, `PackBits RLE (1)`, `ZIP (2)`, and `ZIP with Horizontal Predictor (3)`
 //!   (including 8-bit delta, 16-bit big-endian delta, and GIMP's 4-way byte-shuffled `decode_32_bit_predictor`)
-//! - Full Layer Hierarchy & Non-Destructive Attributes:
+//! - Full Layer Hierarchy, Layer Styles & Fill Layers:
 //!   - `luni` UTF-16BE Unicode layer names + Pascal fallback
 //!   - `lsct` / `lsdk` nested layer groups (`group_type = 3` open marker -> `group_type = 1 | 2` folder header, `"pass"` vs isolated)
+//!   - `lrFX` legacy PS5 binary Layer Effects & `lfx2` / `lfxs` PS6–CC ActionDescriptor Layer Styles (incl. `*Multi` stacks)
+//!   - `iOpa` Fill Opacity, `SoCo` Solid Color Fill Layers & `GdFl` Gradient Fill Layers
+//!   - Image Resources `1037` Global Lighting Angle, `1049` Global Altitude, `1042` Effects Visible
 //!   - Clipping groups (`clipping == 1` -> `clip_to` base layer linkage)
 //!   - User layer masks (`channel_id == -2` / `-3`, `mask_rect`, `relative_pos`, `def_color`, `disabled`, `invert`)
 //!   - Extra document alpha / spot channels (`0x03EE` Pascal & `0x0415` UTF-16BE names + Section 5 channel planes).
@@ -18,6 +22,10 @@
 use crate::color::{cielab_to_linear_rgb, BlendMode, PremulRgba};
 use crate::export::packbits_decode_row;
 use crate::paint::PaintTelemetry;
+use crate::psd_fx::{
+    parse_gdfl_fill_block, parse_lfx2_block, parse_lrfx_block, parse_soco_fill_block,
+    render_gradient_fill_surface, GradientOverlayStyle, LayerStyles,
+};
 use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::tile::TileSurface;
 use crate::vfs::read_asset_bytes;
@@ -81,19 +89,26 @@ pub struct PsdDocument {
     pub bps: u16,
     pub color_mode: PsdColorMode,
     pub has_merged_transparency: bool,
+    pub global_light_angle: i32,
+    pub global_light_altitude: i32,
+    pub effects_visible: bool,
     pub layers: Vec<Layer>,
     pub merged_surface: Option<TileSurface>,
     pub extra_channels: Vec<PsdExtraChannel>,
 }
 
 impl PsdDocument {
-    /// Return the merged composite image if stored in Section 5, or flatten the decoded layer stack.
+    /// Flatten the decoded layer stack (including non-destructive `LayerStyles` & `fill_opacity`),
+    /// or return the merged composite image if no layers are stored.
     pub fn composite_surface(&self) -> TileSurface {
         if !self.layers.is_empty() {
             let mut scene = CanvasScene::new();
             scene.current.width = self.width;
             scene.current.height = self.height;
             scene.current.bg_color = PremulRgba::TRANSPARENT;
+            scene.current.global_light_angle = self.global_light_angle as f32;
+            scene.current.global_light_altitude = self.global_light_altitude as f32;
+            scene.current.effects_visible = self.effects_visible;
             scene.current.layers = self.layers.clone();
             scene.flatten()
         } else if let Some(ref m) = self.merged_surface {
@@ -265,7 +280,7 @@ pub fn parse_psd_blend_key(key: &[u8; 4]) -> (BlendMode, bool) {
         b"lbrn" => (BlendMode::LinearBurn, false),
         b"hMix" => (BlendMode::HardMix, false),
         b"dark" | b"Drkn" | b"dkCl" => (BlendMode::Darken, false),
-        b"lite" | b"lgCl" => (BlendMode::Lighten, false),
+        b"lite" | b"Lghn" | b"lgCl" => (BlendMode::Lighten, false),
         b"hue " | b"H   " => (BlendMode::LchHue, false),
         b"sat " | b"Strt" => (BlendMode::LchChroma, false),
         b"colr" | b"Clr " => (BlendMode::LchColor, false),
@@ -326,11 +341,16 @@ struct RawLayerRecord {
     channels: Vec<(i16, usize)>,
     blend_key: [u8; 4],
     opacity: u8,
+    fill_opacity: f32,
     clipping: u8,
     visible: bool,
     name: String,
     group_type: u32,
     mask: RawMaskInfo,
+    legacy_styles: Option<LayerStyles>,
+    modern_styles: Option<LayerStyles>,
+    fill_solid: Option<PremulRgba>,
+    fill_grad: Option<GradientOverlayStyle>,
 }
 
 struct DecodedPlane {
@@ -373,8 +393,8 @@ pub fn load_psd_merged_surface(
     }
 }
 
-/// Import all layers, nested groups, clipping masks (and optionally extra spot/alpha channels)
-/// from a `.psd` / `.psb` file directly into `scene`!
+/// Import all layers, nested groups, clipping masks, non-destructive `LayerStyles` (`lrFX` / `lfx2`),
+/// `SoCo`/`GdFl` fill layers, and (optionally) extra spot/alpha channels from a `.psd` / `.psb` file into `scene`!
 pub fn import_psd_into_scene(
     scene: &mut CanvasScene,
     path: &Path,
@@ -387,6 +407,10 @@ pub fn import_psd_into_scene(
         scene.current.width = doc.width;
         scene.current.height = doc.height;
     }
+    scene.current.global_light_angle = doc.global_light_angle as f32;
+    scene.current.global_light_altitude = doc.global_light_altitude as f32;
+    scene.current.effects_visible = doc.effects_visible;
+
     let mut imported_names = Vec::new();
     let layers_to_add = if doc.layers.is_empty() {
         // Flat PSD (`num_layers == 0`) -> import merged composite as `"Background"` layer
@@ -398,10 +422,12 @@ pub fn import_psd_into_scene(
                 x: 0,
                 y: 0,
                 opacity: 1.0,
+                fill_opacity: 1.0,
                 blend_mode: BlendMode::Normal,
                 visible: true,
                 is_helper: false,
                 clip_to: None,
+                styles: LayerStyles::default(),
                 telemetry: PaintTelemetry::default(),
             }]
         } else {
@@ -434,10 +460,12 @@ pub fn import_psd_into_scene(
                 x: 0,
                 y: 0,
                 opacity: 1.0,
+                fill_opacity: 1.0,
                 blend_mode: BlendMode::Normal,
                 visible: false,
                 is_helper: true,
                 clip_to: None,
+                styles: LayerStyles::default(),
                 telemetry: PaintTelemetry::default(),
             });
         }
@@ -495,13 +523,13 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
         cur.skip(color_mode_len)?;
     }
 
-    // 3. Image Resources Block (`read_image_resource_block` -> `0x03EE` & `0x0415` alpha/spot channel names)
+    // 3. Image Resources Block (`1006`/`1045` alpha names, `1037` global angle, `1049` global altitude, `1042` effects visible)
     let img_res_len = cur.read_u32()? as usize;
     let img_res_end = cur.pos + img_res_len;
     if img_res_end > bytes.len() {
         return Err("Truncated PSD Image Resources section".to_string());
     }
-    let alpha_names = parse_image_resources_alpha_names(&bytes[cur.pos..img_res_end]);
+    let img_res = parse_image_resources(&bytes[cur.pos..img_res_end]);
     cur.seek(img_res_end)?;
 
     // 4. Layer and Mask Information Section (`read_layer_block`)
@@ -525,6 +553,8 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
             let (lyrs, trans) = parse_layer_info_stream(
                 &mut cur,
                 version,
+                cols,
+                rows,
                 bps,
                 color_mode,
                 &indexed_palette,
@@ -572,6 +602,8 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
                 let (lyrs, trans) = parse_layer_info_stream(
                     &mut cur,
                     version,
+                    cols,
+                    rows,
                     effective_bps,
                     color_mode,
                     &indexed_palette,
@@ -600,7 +632,7 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
             color_mode,
             has_merged_transparency,
             &indexed_palette,
-            &alpha_names,
+            &img_res.alpha_names,
         ) {
             merged_surface = Some(merged);
             extra_channels = extras;
@@ -615,6 +647,9 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
         bps,
         color_mode,
         has_merged_transparency,
+        global_light_angle: img_res.global_light_angle,
+        global_light_altitude: img_res.global_light_altitude,
+        effects_visible: img_res.effects_visible,
         layers: parsed_layers,
         merged_surface,
         extra_channels,
@@ -622,13 +657,24 @@ pub fn decode_psd_bytes(bytes: &[u8], hint_path: &Path) -> Result<PsdDocument, S
 }
 
 // ============================================================================
-// Image Resources Alpha Names (`0x03EE` Pascal + `0x0415` Unicode)
+// Image Resources (`1006`/`1045` Alpha Names + `1037`/`1049` Global Light + `1042` Effects Visible)
 // ============================================================================
 
-fn parse_image_resources_alpha_names(res_bytes: &[u8]) -> Vec<String> {
+struct PsdImageResources {
+    alpha_names: Vec<String>,
+    global_light_angle: i32,
+    global_light_altitude: i32,
+    effects_visible: bool,
+}
+
+fn parse_image_resources(res_bytes: &[u8]) -> PsdImageResources {
     let mut cur = PsdCursor::new(res_bytes);
     let mut pascal_names = Vec::new();
     let mut uni_names = Vec::new();
+    // GIMP `psd-load.c` initializes `global_light_angle = 30` when `1037` is absent (`load_resource_1037`)
+    let mut global_light_angle = 30_i32;
+    let mut global_light_altitude = 30_i32;
+    let mut effects_visible = true;
 
     while cur.remaining() >= 10 {
         let Ok(sig) = cur.read_fourcc() else { break };
@@ -651,33 +697,50 @@ fn parse_image_resources_alpha_names(res_bytes: &[u8]) -> Vec<String> {
         if data_start + data_len > res_bytes.len() {
             break;
         }
-        if res_id == 1006 {
-            // `PSD_ALPHA_NAMES`: consecutive Pascal strings
-            let mut sub = PsdCursor::new(&res_bytes[data_start..data_start + data_len]);
-            while sub.remaining() >= 1 {
-                let Ok(slen) = sub.read_u8() else { break };
-                let Ok(sbytes) = sub.read_slice(slen as usize) else { break };
-                pascal_names.push(String::from_utf8_lossy(sbytes).into_owned());
-            }
-        } else if res_id == 1045 {
-            // `PSD_ALPHA_NAMES_UNI`: consecutive UTF-16BE strings (`u32` char count + `u16`s)
-            let mut sub = PsdCursor::new(&res_bytes[data_start..data_start + data_len]);
-            while sub.remaining() >= 4 {
-                let Ok(u16_count) = sub.read_u32() else { break };
-                let cnt = u16_count as usize;
-                if sub.remaining() < cnt * 2 {
-                    break;
+        let slice = &res_bytes[data_start..data_start + data_len];
+        match res_id {
+            1006 => {
+                // `PSD_ALPHA_NAMES`: consecutive Pascal strings
+                let mut sub = PsdCursor::new(slice);
+                while sub.remaining() >= 1 {
+                    let Ok(slen) = sub.read_u8() else { break };
+                    let Ok(sbytes) = sub.read_slice(slen as usize) else { break };
+                    pascal_names.push(String::from_utf8_lossy(sbytes).into_owned());
                 }
-                let mut units = Vec::with_capacity(cnt);
-                for _ in 0..cnt {
-                    if let Ok(u) = sub.read_u16() {
-                        if u != 0 {
-                            units.push(u);
+            }
+            1037 if data_len >= 4 => {
+                // `PSD_GLOBAL_ANGLE` (`load_resource_1037` in GIMP `psd-image-res-load.c`)
+                global_light_angle = i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]);
+            }
+            1042 if data_len >= 1 => {
+                // `PSD_EFFECTS_VISIBLE`: `1` = show all effects, `0` = hide all effects
+                effects_visible = slice[0] != 0;
+            }
+            1045 => {
+                // `PSD_ALPHA_NAMES_UNI`: consecutive UTF-16BE strings (`u32` char count + `u16`s)
+                let mut sub = PsdCursor::new(slice);
+                while sub.remaining() >= 4 {
+                    let Ok(u16_count) = sub.read_u32() else { break };
+                    let cnt = u16_count as usize;
+                    if sub.remaining() < cnt * 2 {
+                        break;
+                    }
+                    let mut units = Vec::with_capacity(cnt);
+                    for _ in 0..cnt {
+                        if let Ok(u) = sub.read_u16() {
+                            if u != 0 {
+                                units.push(u);
+                            }
                         }
                     }
+                    uni_names.push(String::from_utf16_lossy(&units));
                 }
-                uni_names.push(String::from_utf16_lossy(&units));
             }
+            1049 if data_len >= 4 => {
+                // `PSD_GLOBAL_ALT`: Global Lighting Altitude (`i32` big-endian)
+                global_light_altitude = i32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]);
+            }
+            _ => {}
         }
         let padded_data = (data_len + 1) & !1;
         if cur.seek((data_start + padded_data).min(res_bytes.len())).is_err() {
@@ -685,10 +748,11 @@ fn parse_image_resources_alpha_names(res_bytes: &[u8]) -> Vec<String> {
         }
     }
 
-    if !uni_names.is_empty() {
-        uni_names
-    } else {
-        pascal_names
+    PsdImageResources {
+        alpha_names: if !uni_names.is_empty() { uni_names } else { pascal_names },
+        global_light_angle,
+        global_light_altitude,
+        effects_visible,
     }
 }
 
@@ -699,6 +763,8 @@ fn parse_image_resources_alpha_names(res_bytes: &[u8]) -> Vec<String> {
 fn parse_layer_info_stream(
     cur: &mut PsdCursor<'_>,
     version: u16,
+    doc_cols: u32,
+    doc_rows: u32,
     bps: u16,
     color_mode: PsdColorMode,
     indexed_palette: &[[u8; 3]; 256],
@@ -807,8 +873,14 @@ fn parse_layer_info_stream(
             cur.seek((cur.pos + pad).min(extra_end))?;
         }
 
-        // 1d. Per-Layer Tagged Resource Blocks (`luni`, `lsct`, `lsdk`)
+        // 1d. Per-Layer Tagged Resource Blocks (`luni`, `lsct`/`lsdk`, `iOpa`, `lrFX`, `lfx2`/`lfxs`, `SoCo`, `GdFl`)
         let mut group_type = 0_u32;
+        let mut fill_opacity = 1.0_f32;
+        let mut legacy_styles: Option<LayerStyles> = None;
+        let mut modern_styles: Option<LayerStyles> = None;
+        let mut fill_solid: Option<PremulRgba> = None;
+        let mut fill_grad: Option<GradientOverlayStyle> = None;
+
         while cur.pos + 12 <= extra_end {
             let r_sig = cur.read_fourcc()?;
             if &r_sig != b"8BIM" && &r_sig != b"8B64" {
@@ -827,35 +899,64 @@ fn parse_layer_info_stream(
             if r_start + r_len > extra_end {
                 break;
             }
-            if &r_key == b"luni" && r_len >= 4 {
-                let u16_count = cur.read_u32()? as usize;
-                let max_units = (r_len - 4) / 2;
-                let count = u16_count.min(max_units);
-                let mut units = Vec::with_capacity(count);
-                for _ in 0..count {
-                    let u = cur.read_u16()?;
-                    if u != 0 {
-                        units.push(u);
+            let block_slice = &cur.buf[r_start..r_start + r_len];
+
+            match &r_key {
+                b"luni" if r_len >= 4 => {
+                    let u16_count = cur.read_u32()? as usize;
+                    let max_units = (r_len - 4) / 2;
+                    let count = u16_count.min(max_units);
+                    let mut units = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let u = cur.read_u16()?;
+                        if u != 0 {
+                            units.push(u);
+                        }
+                    }
+                    let decoded = String::from_utf16_lossy(&units);
+                    if !decoded.is_empty() {
+                        layer_name = decoded;
                     }
                 }
-                let decoded = String::from_utf16_lossy(&units);
-                if !decoded.is_empty() {
-                    layer_name = decoded;
-                }
-            } else if (&r_key == b"lsct" || &r_key == b"lsdk") && r_len >= 4 {
-                group_type = cur.read_u32()?;
-                if r_len >= 12 {
-                    let s_sig = cur.read_fourcc()?;
-                    let s_mode = cur.read_fourcc()?;
-                    if &s_sig == b"8BIM" || &s_sig == b"8B64" {
-                        blend_key = s_mode;
+                b"lsct" | b"lsdk" if r_len >= 4 => {
+                    group_type = cur.read_u32()?;
+                    if r_len >= 12 {
+                        let s_sig = cur.read_fourcc()?;
+                        let s_mode = cur.read_fourcc()?;
+                        if &s_sig == b"8BIM" || &s_sig == b"8B64" {
+                            blend_key = s_mode;
+                        }
                     }
                 }
+                b"iOpa" if r_len >= 1 => {
+                    fill_opacity = f32::from(block_slice[0]) / 255.0;
+                }
+                b"lrFX" if r_len >= 4 => {
+                    if let Ok(parsed) = parse_lrfx_block(block_slice) {
+                        legacy_styles = Some(parsed);
+                    }
+                }
+                b"lfx2" | b"lfxs" if r_len >= 8 => {
+                    if let Ok(parsed) = parse_lfx2_block(block_slice) {
+                        modern_styles = Some(parsed);
+                    }
+                }
+                b"SoCo" if r_len >= 8 => {
+                    if let Ok(col) = parse_soco_fill_block(block_slice) {
+                        fill_solid = Some(col);
+                    }
+                }
+                b"GdFl" if r_len >= 8 => {
+                    if let Ok(grad) = parse_gdfl_fill_block(block_slice) {
+                        fill_grad = Some(grad);
+                    }
+                }
+                _ => {}
             }
-            // Note: per-layer resource blocks are padded to even (or 4-byte) alignment inside `extra_end`
+
+            // Per-layer resource blocks are padded to even (or 4-byte) alignment inside `extra_end`
             let padded_r = (r_len + 1) & !1;
             let mut next_r = (r_start + padded_r).min(extra_end);
-            // Handle 4-byte padded `luni` blocks gracefully when trailing zero pad exists before next `8BIM`
             if next_r + 2 <= extra_end && &cur.buf[next_r..next_r + 2] == b"\0\0" {
                 if next_r + 6 <= extra_end
                     && (&cur.buf[next_r + 2..next_r + 6] == b"8BIM"
@@ -877,16 +978,20 @@ fn parse_layer_info_stream(
             channels: ch_list,
             blend_key,
             opacity,
+            fill_opacity,
             clipping,
             visible: (flags & 0x02) == 0,
             name: layer_name,
             group_type,
             mask,
+            legacy_styles,
+            modern_styles,
+            fill_solid,
+            fill_grad,
         });
     }
 
-    // 2. Decode Channel Image Data for every layer & assemble nested Group + Clipping hierarchy!
-    // Stack of `(children_with_clip_flag)` frames; frame `0` is document root.
+    // 2. Decode Channel Image Data for every layer & assemble nested Group + Clipping + LayerStyles hierarchy!
     let mut group_stack: Vec<Vec<(Layer, bool)>> = vec![Vec::new()];
 
     for rec in &records {
@@ -937,12 +1042,18 @@ fn parse_layer_info_stream(
             cur.seek(ch_end)?;
         }
 
-        // Reconstruct group hierarchy in single bottom-to-top pass matching GIMP `add_layers` (`psd-load.c` lines 2970–3030)
+        // GIMP `psd-load.c` lines 3301–3305: prefer modern `lfx2` ActionDescriptor effects over legacy `lrFX`!
+        let resolved_styles = rec
+            .modern_styles
+            .clone()
+            .or_else(|| rec.legacy_styles.clone())
+            .unwrap_or_default();
+
         if rec.group_type == 3 {
             // `</Layer group>` bounding section divider starts a group from the bottom!
             group_stack.push(Vec::new());
         } else if rec.group_type == 1 || rec.group_type == 2 {
-            // Open/Closed folder header closes the current group and assigns its metadata!
+            // Open/Closed folder header closes the current group and assigns its metadata + LayerStyles!
             let raw_children = if group_stack.len() > 1 {
                 group_stack.pop().unwrap_or_default()
             } else {
@@ -958,42 +1069,53 @@ fn parse_layer_info_stream(
                 x: 0,
                 y: 0,
                 opacity: f32::from(rec.opacity) / 255.0,
+                fill_opacity: rec.fill_opacity,
                 blend_mode,
                 visible: rec.visible,
                 is_helper: false,
                 clip_to: None,
+                styles: resolved_styles,
                 telemetry: PaintTelemetry::default(),
             };
             if let Some(parent) = group_stack.last_mut() {
                 parent.push((group_layer, rec.clipping == 1));
             }
         } else {
-            // Standard Raster / Shape / Fill Layer
-            let surf = if lw == 0 || lh == 0 {
-                TileSurface::new(1, 1)
+            // Standard Raster / Shape / `SoCo` Solid Fill / `GdFl` Gradient Fill Layer
+            let (surf, final_x, final_y) = if let Some(solid_col) = rec.fill_solid {
+                let (fx_x, fx_y, fw, fh) = resolve_fill_layer_bounds(rec, lw, lh, doc_cols, doc_rows);
+                let mut s = TileSurface::new_filled(fw.max(1) as u32, fh.max(1) as u32, solid_col);
+                apply_user_layer_mask(&mut s, fx_x, fx_y, rec, &decoded_planes);
+                (s, fx_x, fx_y)
+            } else if let Some(ref grad_spec) = rec.fill_grad {
+                let (fx_x, fx_y, fw, fh) = resolve_fill_layer_bounds(rec, lw, lh, doc_cols, doc_rows);
+                let mut s = render_gradient_fill_surface(fw.max(1) as u32, fh.max(1) as u32, grad_spec);
+                apply_user_layer_mask(&mut s, fx_x, fx_y, rec, &decoded_planes);
+                (s, fx_x, fx_y)
+            } else if lw == 0 || lh == 0 {
+                (TileSurface::new(1, 1), rec.left, rec.top)
             } else {
-                assemble_layer_surface(
-                    rec,
-                    lw,
-                    lh,
-                    bps,
-                    color_mode,
-                    indexed_palette,
-                    &decoded_planes,
+                (
+                    assemble_layer_surface(rec, lw, lh, bps, color_mode, &indexed_palette, &decoded_planes),
+                    rec.left,
+                    rec.top,
                 )
             };
+
             let (blend_mode, _) = parse_psd_blend_key(&rec.blend_key);
             let layer = Layer {
                 name: rec.name.clone(),
                 kind: LayerKind::Raster,
                 surface: surf,
-                x: rec.left,
-                y: rec.top,
+                x: final_x,
+                y: final_y,
                 opacity: f32::from(rec.opacity) / 255.0,
+                fill_opacity: rec.fill_opacity,
                 blend_mode,
                 visible: rec.visible,
                 is_helper: false,
                 clip_to: None,
+                styles: resolved_styles,
                 telemetry: PaintTelemetry::default(),
             };
             if let Some(parent) = group_stack.last_mut() {
@@ -1014,6 +1136,27 @@ fn parse_layer_info_stream(
 
     let root_layers = resolve_clipping_chain(group_stack.pop().unwrap_or_default());
     Ok((root_layers, has_transparency))
+}
+
+fn resolve_fill_layer_bounds(
+    rec: &RawLayerRecord,
+    lw: usize,
+    lh: usize,
+    doc_cols: u32,
+    doc_rows: u32,
+) -> (i32, i32, usize, usize) {
+    if lw > 0 && lh > 0 {
+        (rec.left, rec.top, lw, lh)
+    } else if rec.mask.present && rec.mask.right > rec.mask.left && rec.mask.bottom > rec.mask.top {
+        (
+            rec.mask.left,
+            rec.mask.top,
+            (rec.mask.right - rec.mask.left) as usize,
+            (rec.mask.bottom - rec.mask.top) as usize,
+        )
+    } else {
+        (0, 0, doc_cols.max(1) as usize, doc_rows.max(1) as usize)
+    }
 }
 
 /// Link contiguous `clipping == 1` layers to their non-clipped base layer (`clip_to = Some(base.name)`).
@@ -1064,7 +1207,6 @@ fn decode_channel_slice(
 
     let mut raw_bytes = match comp_mode {
         0 => {
-            // `PSD_COMP_RAW`
             if payload.len() < raw_total {
                 let mut padded = vec![0_u8; raw_total];
                 padded[..payload.len()].copy_from_slice(payload);
@@ -1074,7 +1216,6 @@ fn decode_channel_slice(
             }
         }
         1 => {
-            // `PSD_COMP_RLE` (PackBits: 2-byte lengths in PSD v1, 4-byte lengths in PSB v2)
             let count_sz = if version == 2 { 4 } else { 2 };
             let header_bytes = rows * count_sz;
             if payload.len() < header_bytes {
@@ -1107,7 +1248,6 @@ fn decode_channel_slice(
             out
         }
         2 | 3 => {
-            // `PSD_COMP_ZIP` & `PSD_COMP_ZIP_PRED` via pure-Rust `flate2`
             let mut decoder = ZlibDecoder::new(payload);
             let mut out = Vec::with_capacity(raw_total);
             decoder
@@ -1119,12 +1259,10 @@ fn decode_channel_slice(
         other => return Err(format!("Unsupported PSD channel compression mode {other}")),
     };
 
-    // Convert raw/predicted bytes to `[f32]` matching GIMP `read_channel_data` (`psd-load.c` lines 5955–6074)
     let npix = cols * rows;
     let mut out_f32 = Vec::with_capacity(npix);
     match bps {
         1 => {
-            // `convert_1_bit`: MSB first; bit `1` => 0.0 (black), bit `0` => 1.0 (white)
             for r in 0..rows {
                 let row_slice = &raw_bytes[r * row_bytes..(r + 1) * row_bytes];
                 for c in 0..cols {
@@ -1180,9 +1318,6 @@ fn decode_channel_slice(
     Ok(out_f32)
 }
 
-/// Exact `decode_32_bit_predictor` from GIMP `plug-ins/file-psd/psd-load.c` lines 6030–6074:
-/// 1. Horizontal byte-delta accumulation across `rowsize = cols * 4`
-/// 2. De-interleave planar MSB..LSB byte planes back to big-endian 4-byte float words.
 fn decode_32bit_predictor_bytes(src: &mut [u8], rows: usize, cols: usize) -> Vec<u8> {
     let rowsize = cols * 4;
     for r in 0..rows {
@@ -1209,6 +1344,60 @@ fn decode_32bit_predictor_bytes(src: &mut [u8], rows: usize, cols: usize) -> Vec
 // Multi-Channel Pixel & User Layer Mask Assembler
 // ============================================================================
 
+fn apply_user_layer_mask(
+    surf: &mut TileSurface,
+    layer_x: i32,
+    layer_y: i32,
+    rec: &RawLayerRecord,
+    planes: &[DecodedPlane],
+) {
+    let Some(mp) = planes.iter().find(|p| p.id == -2) else {
+        return;
+    };
+    if rec.mask.disabled {
+        return;
+    }
+    let lm_x = if rec.mask.relative_pos {
+        rec.mask.left
+    } else {
+        rec.mask.left - layer_x
+    };
+    let lm_y = if rec.mask.relative_pos {
+        rec.mask.top
+    } else {
+        rec.mask.top - layer_y
+    };
+    let lm_w = mp.cols as i32;
+    let lm_h = mp.rows as i32;
+    let def_val = f32::from(rec.mask.def_color) / 255.0;
+    let lw = surf.width as i32;
+    let lh = surf.height as i32;
+
+    let mut masked = TileSurface::new(surf.width, surf.height);
+    for y in 0..lh {
+        for x in 0..lw {
+            let px = surf.get(x, y);
+            if px.0[3] <= 1e-6 {
+                continue;
+            }
+            let mx = x - lm_x;
+            let my = y - lm_y;
+            let mut m_val = if mx >= 0 && my >= 0 && mx < lm_w && my < lm_h {
+                mp.samples[(my as usize) * mp.cols + (mx as usize)].clamp(0.0, 1.0)
+            } else {
+                def_val
+            };
+            if rec.mask.invert {
+                m_val = 1.0 - m_val;
+            }
+            if m_val > 1e-6 {
+                masked.set(x, y, px.scale_alpha(m_val));
+            }
+        }
+    }
+    *surf = masked;
+}
+
 fn assemble_layer_surface(
     rec: &RawLayerRecord,
     lw: usize,
@@ -1225,7 +1414,6 @@ fn assemble_layer_surface(
             .map(|p| p.samples.as_slice())
     };
 
-    // Collect color channels in positive channel order (`0, 1, 2, 3, ...`)
     let mut color_planes: Vec<&[f32]> = Vec::new();
     for cid in 0..16_i16 {
         if let Some(s) = find_id(cid) {
@@ -1233,7 +1421,6 @@ fn assemble_layer_surface(
         }
     }
     let alpha_plane = find_id(-1);
-    let mask_plane = planes.iter().find(|p| p.id == -2);
 
     let mut surf = assemble_channels_to_surface(
         lw,
@@ -1245,49 +1432,7 @@ fn assemble_layer_surface(
         alpha_plane,
     );
 
-    // Apply User Layer Mask (`channel_id == -2`) if present and not disabled (`psd-load.c` lines 3222–3294)
-    if let Some(mp) = mask_plane {
-        if !rec.mask.disabled {
-            let lm_x = if rec.mask.relative_pos {
-                rec.mask.left
-            } else {
-                rec.mask.left - rec.left
-            };
-            let lm_y = if rec.mask.relative_pos {
-                rec.mask.top
-            } else {
-                rec.mask.top - rec.top
-            };
-            let lm_w = mp.cols as i32;
-            let lm_h = mp.rows as i32;
-            let def_val = f32::from(rec.mask.def_color) / 255.0;
-
-            let mut masked = TileSurface::new(lw as u32, lh as u32);
-            for y in 0..lh as i32 {
-                for x in 0..lw as i32 {
-                    let px = surf.get(x, y);
-                    if px.0[3] <= 1e-6 {
-                        continue;
-                    }
-                    let mx = x - lm_x;
-                    let my = y - lm_y;
-                    let mut m_val = if mx >= 0 && my >= 0 && mx < lm_w && my < lm_h {
-                        mp.samples[(my as usize) * mp.cols + (mx as usize)].clamp(0.0, 1.0)
-                    } else {
-                        def_val
-                    };
-                    if rec.mask.invert {
-                        m_val = 1.0 - m_val;
-                    }
-                    if m_val > 1e-6 {
-                        masked.set(x, y, px.scale_alpha(m_val));
-                    }
-                }
-            }
-            surf = masked;
-        }
-    }
-
+    apply_user_layer_mask(&mut surf, rec.left, rec.top, rec, planes);
     surf
 }
 
@@ -1339,7 +1484,6 @@ fn assemble_channels_to_surface(
                     let r = color_planes.first().map_or(0.0, |p| p[idx]);
                     let g = color_planes.get(1).map_or(r, |p| p[idx]);
                     let b = color_planes.get(2).map_or(g, |p| p[idx]);
-                    // GIMP `get_layer_format`: 32-bit RGB is linear float, 8/16-bit RGB is perceptual sRGB!
                     if bps == 32 {
                         PremulRgba::from_straight_linear(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), a)
                     } else {
@@ -1347,7 +1491,6 @@ fn assemble_channels_to_surface(
                     }
                 }
                 PsdColorMode::Cmyk => {
-                    // Photoshop & GIMP `babl("cmyk u8")`: `0.0 = 100% ink`, `1.0 = 0% ink (white)`!
                     let c_white = color_planes.first().map_or(1.0, |p| p[idx].clamp(0.0, 1.0));
                     let m_white = color_planes.get(1).map_or(1.0, |p| p[idx].clamp(0.0, 1.0));
                     let y_white = color_planes.get(2).map_or(1.0, |p| p[idx].clamp(0.0, 1.0));
@@ -1358,7 +1501,6 @@ fn assemble_channels_to_surface(
                     PremulRgba::from_perceptual_srgba(r_p, g_p, b_p, a)
                 }
                 PsdColorMode::Lab => {
-                    // Photoshop Lab encoding: L in [0..1] -> 0..100; a, b unsigned centered at 128/255 (8-bit) or 32768/65535 (16-bit)
                     let l_norm = color_planes.first().map_or(0.0, |p| p[idx].clamp(0.0, 1.0));
                     let a_norm = color_planes.get(1).map_or(0.5, |p| p[idx].clamp(0.0, 1.0));
                     let b_norm = color_planes.get(2).map_or(0.5, |p| p[idx].clamp(0.0, 1.0));
@@ -1371,7 +1513,6 @@ fn assemble_channels_to_surface(
                     PremulRgba::from_straight_linear(rl.clamp(0.0, 1.0), gl.clamp(0.0, 1.0), bl.clamp(0.0, 1.0), a)
                 }
                 PsdColorMode::Multichannel => {
-                    // Photoshop Multichannel stores spot ink densities (`0 = 100% ink` or grayscale)
                     match color_planes.len() {
                         0 => PremulRgba::TRANSPARENT,
                         1 => {
@@ -1435,7 +1576,6 @@ fn parse_merged_image_section(
 
     match comp_mode {
         0 => {
-            // Planar raw: all rows of ch0, then all rows of ch1, ...
             for _ in 0..total_ch {
                 let avail = cur.remaining().min(plane_raw_bytes);
                 let mut fake = Vec::with_capacity(2 + avail);
@@ -1445,7 +1585,6 @@ fn parse_merged_image_section(
             }
         }
         1 => {
-            // Planar PackBits RLE: ALL `total_ch * h` scanline byte counts come FIRST (`psd-load.c` lines 5381–5420)!
             let count_sz = if version == 2 { 4 } else { 2 };
             let mut ch_row_lens: Vec<Vec<usize>> = Vec::with_capacity(total_ch);
             for _ in 0..total_ch {
@@ -1477,7 +1616,6 @@ fn parse_merged_image_section(
             }
         }
         2 | 3 => {
-            // Single Zlib stream covering `total_ch * plane_raw_bytes`
             let zbytes = cur.read_slice(cur.remaining())?;
             let mut zdec = ZlibDecoder::new(zbytes);
             let mut inflated = Vec::with_capacity(total_ch * plane_raw_bytes);
@@ -1544,7 +1682,6 @@ fn parse_merged_image_section(
         other => return Err(format!("Unsupported PSD merged compression mode {other}")),
     }
 
-    // Separate base color channels, merged transparency alpha (if present), and extra spot/alpha channels (`add_merged_image` lines 5327–5350)!
     let base_count = color_mode.base_channel_count().min(all_planes.len());
     let color_refs: Vec<&[f32]> = all_planes[..base_count].iter().map(Vec::as_slice).collect();
 

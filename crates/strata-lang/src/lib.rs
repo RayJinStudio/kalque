@@ -19,8 +19,10 @@ use strata_core::shapes::{load_image_file_sized, render_ellipse, render_gradient
 use std::sync::Arc;
 use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
 use strata_core::{
-    audit_scene, import_psd_into_scene, load_psd_file, BlendMode, CanvasScene, Layer, LayerKind,
-    PremulRgba, SceneLintReport, Srgb8, TileSurface,
+    audit_scene, import_psd_into_scene, load_psd_file, BevelKind, BevelStyle, BlendMode,
+    CanvasScene, ColorOverlayStyle, GlowStyle, GradientOverlayStyle, Layer, LayerKind,
+    LayerStyles, PremulRgba, SatinStyle, SceneLintReport, ShadowStyle, Srgb8, StrokePosition,
+    StrokeStyle, StyleFill, StyleGradKind, TileSurface,
 };
 
 use std::collections::BTreeMap;
@@ -29,15 +31,14 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.5 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
-canvas(w,h,bg="#0b1020",safe=48) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | op (del("name")).
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.6 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
+canvas(w,h,bg="#0b1020",safe=48) | global_light(angle=120,alt=30) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
 Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
 Sources: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6))
-Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
-Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=)
-brush(r=16,hard=0.5,spacing=0.1,aspect=1,angle=0,jitter=0,seed=1) brush_tex("tip.png|svg|webp|gbr",r=20,spacing=0.2,angle=0,follow=true,alpha_mask=false,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
-stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=,taper=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20,range="highlights",exp=0.3) burn(path,r=20,range="shadows",exp=0.3) convolve(path,mode="blur"|"sharpen",r=12,amt=0.5) erase(path,r=16)
-Topics (inspect): blend color select warp text mask group paint psd"##;
+Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
+PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
+Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
+Topics (inspect): blend color select warp text mask group paint psd fx"##;
 
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
@@ -59,6 +60,16 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "brush_tex" => Some("brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)"),
         "open" => Some("open(\"file.png|jpg|webp|svg|psd|psb|gbr\", w=, h=, layer=\"name\", channel=\"Spot 1\")"),
         "import_psd" => Some("import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)"),
+        "fill_opacity" => Some("layer | fill_opacity(0.0)  # lowers interior fill (PSD iOpa) while keeping fx_* layer styles at full opacity!"),
+        "fx_shadow" => Some("layer | fx_shadow(blur=16, dist=10, angle=120, spread=0.1, color=\"#000000aa\", blend=\"multiply\", global=true)"),
+        "fx_inner_shadow" => Some("layer | fx_inner_shadow(blur=10, dist=5, angle=120, choke=0.1, color=\"#00000088\", blend=\"multiply\")"),
+        "fx_outer_glow" => Some("layer | fx_outer_glow(blur=18, spread=0.15, color=\"#38bdf8cc\", blend=\"screen\")"),
+        "fx_inner_glow" => Some("layer | fx_inner_glow(blur=12, choke=0.05, color=\"#ffffff88\", center=false, blend=\"screen\")"),
+        "fx_stroke" => Some("layer | fx_stroke(size=3, color=\"#fbbf24\", pos=\"outside\"|\"inside\"|\"center\", stops=[(0,\"#38bdf8\"),(1,\"#a855f7\")])"),
+        "fx_color_overlay" => Some("layer | fx_color_overlay(color=\"#ff3366\", opacity=0.6, blend=\"overlay\")"),
+        "fx_grad_overlay" => Some("layer | fx_grad_overlay(stops=[(0,\"#38bdf8\"),(1,\"#a855f7\")], angle=90, kind=\"linear\"|\"radial\", opacity=0.9)"),
+        "fx_bevel" => Some("layer | fx_bevel(size=6, depth=120, soften=1, angle=120, altitude=30, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")"),
+        "fx_satin" => Some("layer | fx_satin(blur=14, dist=11, angle=19, color=\"#00000066\", opacity=0.5, invert=true)"),
         _ => None,
     }
 }
@@ -71,10 +82,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
         "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" | "io" => Ok("PSD/PSB Multi-Channel Import & Export topic (GIMP file-psd parity):\n- Full Layer Tree Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads all layers, nested `lsct` groups (`pass` & isolated), `luni` UTF-16BE names, `clip_to` clipping stacks, and `-2` user layer masks directly into the scene and binds layer names as variables.\n- Single Layer / Spot Channel Extract: `open(\"design.psd\", layer=\"Group/Title\")` or `open(\"design.psd\", channel=\"Spot Gold\")` (supports PSD v1 & PSB v2; 1/8/16/32-bit; Bitmap, Grayscale, Indexed, RGB, CMYK, Lab, Duotone, Multichannel; Raw/RLE/ZIP/ZIP-Predictor).\n- Exports: `.png`, `.webp`, `.jpg`/`.jpeg`, `.svg`, `.gbr`, and PackBits RLE `.psd` (`8BPS` with `luni` UTF-16BE & `lsct` groups)."),
+        "psd" | "io" => Ok("PSD/PSB Multi-Channel & Layer Styles Import/Export topic (GIMP file-psd parity + full PS styles):\n- Full Layer Tree + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads all layers, `lsct` groups, `luni` UTF-16BE names, `clip_to` clipping stacks, `-2` user masks, `SoCo`/`GdFl` fill layers, `iOpa` Fill Opacity, Image Resources `1037`/`1049`/`1042` Global Light, and BOTH legacy `lrFX` (PS5) and modern `lfx2`/`lfxs` (PS6–CC ActionDescriptor + `*Multi`) Layer Styles.\n- Single Layer / Spot Channel Extract: `open(\"design.psd\", layer=\"Group/Title\")` or `open(\"design.psd\", channel=\"Spot Gold\")` (PSD v1 & PSB v2; 1/8/16/32-bit; all 8 color modes; Raw/RLE/ZIP/ZIP-Predictor).\n- Lossless Export: `.psd` writes `luni`, `lsct`, `iOpa`, `1037`/`1049`/`1042`, and `lfx2` ActionDescriptor Layer Styles!"),
+        "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) topic:\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles (ideal for glassmorphism / hollow neon text).\n- `global_light(angle=120, alt=30, visible=true)` sets document-wide lighting (`1037`/`1049`/`1042`).\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(size, depth, soften, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")`, `fx_satin(...)`, plus `bake_styles()`."),
         "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
-        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd, io")),
+        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd, io, fx")),
     }
 }
 
@@ -1177,6 +1189,15 @@ impl<'a> EvalEnv<'a> {
                 self.scene.current.safe_margin = safe.max(0);
                 Ok(Val::Unit)
             }
+            "global_light" => {
+                let angle = args.num(0, "angle", 120.0)? as f32;
+                let alt = args.num(1, "alt", 30.0)? as f32;
+                let visible = args.bool_val(2, "visible", true)?;
+                self.scene.current.global_light_angle = angle;
+                self.scene.current.global_light_altitude = alt.clamp(0.0, 90.0);
+                self.scene.current.effects_visible = visible;
+                Ok(Val::Unit)
+            }
             "del" => {
                 let target = args.str_val(0, "name", "")?;
                 self.scene.delete_layer(&target);
@@ -1674,6 +1695,272 @@ impl<'a> EvalEnv<'a> {
             "opacity" => {
                 layer.opacity = (args.req_num(0, "a")? as f32).clamp(0.0, 1.0);
             }
+            "fill_opacity" => {
+                layer.fill_opacity = (args.req_num(0, "a")? as f32).clamp(0.0, 1.0);
+            }
+            "fx_shadow" => {
+                let size = args.num(0, "blur", 16.0)? as f32;
+                let distance = args.num(1, "dist", 10.0)? as f32;
+                let angle_deg = args.num(2, "angle", 120.0)? as f32;
+                let spread = (args.num(3, "spread", 0.0)? as f32).clamp(0.0, 1.0);
+                let raw_col = args.color(4, "color", Srgb8([0, 0, 0, 180]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = args
+                    .kw_only("opacity")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(a)
+                    .clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(5, "blend", "multiply")?)?;
+                let use_global_light = args.bool_val(6, "global", false)?;
+                let knock_out = args.bool_val(7, "knock_out", true)?;
+                layer.styles.drop_shadows.push(ShadowStyle {
+                    enabled: true,
+                    blend_mode,
+                    color: PremulRgba::from_straight_linear(r, g, b, 1.0),
+                    opacity,
+                    angle_deg,
+                    use_global_light,
+                    distance: distance.max(0.0),
+                    spread,
+                    size: size.max(0.0),
+                    noise: 0.0,
+                    layer_knock_out: knock_out,
+                });
+            }
+            "fx_inner_shadow" => {
+                let size = args.num(0, "blur", 10.0)? as f32;
+                let distance = args.num(1, "dist", 5.0)? as f32;
+                let angle_deg = args.num(2, "angle", 120.0)? as f32;
+                let choke = (args.num(3, "choke", 0.0)? as f32).clamp(0.0, 1.0);
+                let raw_col = args.color(4, "color", Srgb8([0, 0, 0, 160]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = args
+                    .kw_only("opacity")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(a)
+                    .clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(5, "blend", "multiply")?)?;
+                let use_global_light = args.bool_val(6, "global", false)?;
+                layer.styles.inner_shadows.push(ShadowStyle {
+                    enabled: true,
+                    blend_mode,
+                    color: PremulRgba::from_straight_linear(r, g, b, 1.0),
+                    opacity,
+                    angle_deg,
+                    use_global_light,
+                    distance: distance.max(0.0),
+                    spread: choke,
+                    size: size.max(0.0),
+                    noise: 0.0,
+                    layer_knock_out: true,
+                });
+            }
+            "fx_outer_glow" => {
+                let size = args.num(0, "blur", 16.0)? as f32;
+                let spread = (args.num(1, "spread", 0.15)? as f32).clamp(0.0, 1.0);
+                let raw_col = args.color(2, "color", Srgb8([56, 189, 248, 210]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = args
+                    .kw_only("opacity")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(a)
+                    .clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(3, "blend", "screen")?)?;
+                let range = (args.num(4, "range", 0.5)? as f32).clamp(0.05, 1.0);
+                let fill = if let Some(stops_val) = args.kw_only("stops") {
+                    StyleFill::Gradient {
+                        stops: parse_color_stops_val(stops_val)?,
+                        kind: StyleGradKind::Radial,
+                        angle_deg: 0.0,
+                        scale_pct: 100.0,
+                        reverse: false,
+                        offset_pct: (0.0, 0.0),
+                    }
+                } else {
+                    StyleFill::Solid(PremulRgba::from_straight_linear(r, g, b, 1.0))
+                };
+                layer.styles.outer_glow = Some(GlowStyle {
+                    enabled: true,
+                    blend_mode,
+                    fill,
+                    opacity,
+                    spread,
+                    size: size.max(0.0),
+                    range,
+                    source_center: false,
+                });
+            }
+            "fx_inner_glow" => {
+                let size = args.num(0, "blur", 12.0)? as f32;
+                let choke = (args.num(1, "choke", 0.05)? as f32).clamp(0.0, 1.0);
+                let raw_col = args.color(2, "color", Srgb8([255, 255, 255, 160]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = args
+                    .kw_only("opacity")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(a)
+                    .clamp(0.0, 1.0);
+                let center = args.bool_val(3, "center", false)?;
+                let blend_mode = BlendMode::parse(&args.str_val(4, "blend", "screen")?)?;
+                let range = (args.num(5, "range", 0.5)? as f32).clamp(0.05, 1.0);
+                layer.styles.inner_glow = Some(GlowStyle {
+                    enabled: true,
+                    blend_mode,
+                    fill: StyleFill::Solid(PremulRgba::from_straight_linear(r, g, b, 1.0)),
+                    opacity,
+                    spread: choke,
+                    size: size.max(0.0),
+                    range,
+                    source_center: center,
+                });
+            }
+            "fx_stroke" => {
+                let size = (args.num(0, "size", 3.0)? as f32).max(0.0);
+                let raw_col = args.color(1, "color", Srgb8::WHITE.to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let pos_s = args.str_val(2, "pos", "outside")?.to_ascii_lowercase();
+                let position = match pos_s.as_str() {
+                    "inside" | "in" => StrokePosition::Inside,
+                    "center" | "ctr" => StrokePosition::Center,
+                    _ => StrokePosition::Outside,
+                };
+                let blend_mode = BlendMode::parse(&args.str_val(3, "blend", "normal")?)?;
+                let opacity = args
+                    .kw_only("opacity")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(a)
+                    .clamp(0.0, 1.0);
+                let fill = if let Some(stops_val) = args.kw_only("stops") {
+                    let angle_deg = args.kw_only("angle").map(val_as_f32).transpose()?.unwrap_or(90.0);
+                    let kind = parse_grad_kind_str(
+                        &args
+                            .kw_only("kind")
+                            .and_then(|v| if let Val::Str(s) = v { Some(s.clone()) } else { None })
+                            .unwrap_or_else(|| "linear".to_string()),
+                    );
+                    StyleFill::Gradient {
+                        stops: parse_color_stops_val(stops_val)?,
+                        kind,
+                        angle_deg,
+                        scale_pct: 100.0,
+                        reverse: false,
+                        offset_pct: (0.0, 0.0),
+                    }
+                } else {
+                    StyleFill::Solid(PremulRgba::from_straight_linear(r, g, b, 1.0))
+                };
+                layer.styles.strokes.push(StrokeStyle {
+                    enabled: true,
+                    position,
+                    blend_mode,
+                    opacity,
+                    size,
+                    fill,
+                });
+            }
+            "fx_color_overlay" => {
+                let raw_col = args.color(0, "color", Srgb8([56, 189, 248, 255]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = (args.num(1, "opacity", f64::from(a))? as f32).clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(2, "blend", "normal")?)?;
+                layer.styles.color_overlays.push(ColorOverlayStyle {
+                    enabled: true,
+                    blend_mode,
+                    color: PremulRgba::from_straight_linear(r, g, b, 1.0),
+                    opacity,
+                });
+            }
+            "fx_grad_overlay" => {
+                let stops_val = args
+                    .get_pos_or_kw(0, "stops")
+                    .ok_or_else(|| "fx_grad_overlay() requires stops=[(0,'#hex'), (1,'#hex')]".to_string())?;
+                let stops = parse_color_stops_val(stops_val)?;
+                let angle_deg = args.num(1, "angle", 90.0)? as f32;
+                let kind = parse_grad_kind_str(&args.str_val(2, "kind", "linear")?);
+                let opacity = (args.num(3, "opacity", 1.0)? as f32).clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(4, "blend", "normal")?)?;
+                let scale_pct = (args.num(5, "scale", 100.0)? as f32).clamp(10.0, 500.0);
+                let reverse = args.bool_val(6, "reverse", false)?;
+                layer.styles.gradient_overlays.push(GradientOverlayStyle {
+                    enabled: true,
+                    blend_mode,
+                    opacity,
+                    stops,
+                    kind,
+                    angle_deg,
+                    scale_pct,
+                    reverse,
+                    offset_pct: (0.0, 0.0),
+                });
+            }
+            "fx_bevel" => {
+                let size = (args.num(0, "size", 6.0)? as f32).max(0.5);
+                let depth_pct = (args.num(1, "depth", 120.0)? as f32).clamp(1.0, 1000.0);
+                let soften = (args.num(2, "soften", 1.0)? as f32).max(0.0);
+                let angle_deg = args.num(3, "angle", 120.0)? as f32;
+                let altitude_deg = (args.num(4, "altitude", 30.0)? as f32).clamp(0.0, 90.0);
+                let style_s = args.str_val(5, "style", "inner")?.to_ascii_lowercase();
+                let kind = match style_s.as_str() {
+                    "outer" | "outer_bevel" => BevelKind::OuterBevel,
+                    "emboss" => BevelKind::Emboss,
+                    "pillow" | "pillow_emboss" => BevelKind::PillowEmboss,
+                    _ => BevelKind::InnerBevel,
+                };
+                let direction_up = args.bool_val(6, "up", true)?;
+                let hi_col = args.color(7, "hi_color", Srgb8::WHITE.to_premul_linear())?;
+                let hi_op = (args.num(8, "hi_op", 0.75)? as f32).clamp(0.0, 1.0);
+                let sh_col = args.color(9, "sh_color", Srgb8::BLACK.to_premul_linear())?;
+                let sh_op = (args.num(10, "sh_op", 0.65)? as f32).clamp(0.0, 1.0);
+                let use_global_light = args.bool_val(11, "global", false)?;
+                layer.styles.bevel_emboss = Some(BevelStyle {
+                    enabled: true,
+                    kind,
+                    direction_up,
+                    depth_pct,
+                    size,
+                    soften,
+                    angle_deg,
+                    use_global_light,
+                    altitude_deg,
+                    highlight_mode: BlendMode::Screen,
+                    highlight_color: hi_col,
+                    highlight_opacity: hi_op,
+                    shadow_mode: BlendMode::Multiply,
+                    shadow_color: sh_col,
+                    shadow_opacity: sh_op,
+                });
+            }
+            "fx_satin" => {
+                let size = (args.num(0, "blur", 14.0)? as f32).max(0.0);
+                let distance = (args.num(1, "dist", 11.0)? as f32).max(0.0);
+                let angle_deg = args.num(2, "angle", 19.0)? as f32;
+                let raw_col = args.color(3, "color", Srgb8([0, 0, 0, 140]).to_premul_linear())?;
+                let [r, g, b, a] = raw_col.to_straight_linear();
+                let opacity = (args.num(4, "opacity", f64::from(a))? as f32).clamp(0.0, 1.0);
+                let invert = args.bool_val(5, "invert", true)?;
+                let blend_mode = BlendMode::parse(&args.str_val(6, "blend", "multiply")?)?;
+                layer.styles.satin = Some(SatinStyle {
+                    enabled: true,
+                    blend_mode,
+                    color: PremulRgba::from_straight_linear(r, g, b, 1.0),
+                    opacity,
+                    angle_deg,
+                    distance,
+                    size,
+                    invert,
+                });
+            }
+            "bake_styles" => {
+                layer.bake_styles(
+                    self.scene.current.global_light_angle,
+                    self.scene.current.global_light_altitude,
+                );
+            }
             "blend" => {
                 let m = args.str_val(0, "mode", "normal")?;
                 layer.blend_mode = BlendMode::parse(&m)?;
@@ -1875,6 +2162,41 @@ fn parse_rgb_triplet(opt: Option<&Val>) -> Result<[f32; 3], String> {
     }
 }
 
+fn parse_grad_kind_str(s: &str) -> StyleGradKind {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "radial" => StyleGradKind::Radial,
+        "angle" | "conic" => StyleGradKind::Angle,
+        "reflected" => StyleGradKind::Reflected,
+        "diamond" => StyleGradKind::Diamond,
+        _ => StyleGradKind::Linear,
+    }
+}
+
+fn parse_color_stops_val(val: &Val) -> Result<Vec<(f32, PremulRgba)>, String> {
+    let (Val::List(items) | Val::Tuple(items)) = val else {
+        return Err(format!("Expected list of (pos, '#hex') gradient stops, got {val:?}"));
+    };
+    let mut stops = Vec::with_capacity(items.len());
+    for it in items {
+        let (Val::Tuple(pair) | Val::List(pair)) = it else {
+            return Err(format!("Each gradient stop must be (pos, '#hex'), got {it:?}"));
+        };
+        if pair.len() != 2 {
+            return Err("Each gradient stop must have 2 elements (pos, '#hex')".to_string());
+        }
+        let t = val_as_f32(&pair[0])?.clamp(0.0, 1.0);
+        let c_str = match &pair[1] {
+            Val::Str(s) => s,
+            other => return Err(format!("Gradient stop color must be '#hex', got {other:?}")),
+        };
+        stops.push((t, Srgb8::parse(c_str)?.to_premul_linear()));
+    }
+    if stops.is_empty() {
+        return Err("Gradient stops list cannot be empty".to_string());
+    }
+    Ok(stops)
+}
+
 fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
     Layer {
         name: String::new(),
@@ -1883,10 +2205,12 @@ fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
         x: 0,
         y: 0,
         opacity: 1.0,
+        fill_opacity: 1.0,
         blend_mode: BlendMode::Normal,
         visible: true,
         is_helper: false,
         clip_to: None,
+        styles: LayerStyles::default(),
         telemetry: PaintTelemetry::default(),
     }
 }
@@ -2053,5 +2377,40 @@ stripe = rect(300, 35, fill="#38bdf8") | place(40, 260) | clip_to(base_pill)
         assert!(flat.get(42, 262).0[2] < 0.25);
         // Center-top of base_pill at (190, 275) is inside rounded rect and hit by clipped cyan stripe!
         assert!(flat.get(190, 275).to_straight_linear()[2] > 0.6);
+    }
+
+    #[test]
+    fn strata_pipe_psd_layer_styles_and_roundtrip_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(500, 320, bg="#0b1020", safe=24)
+global_light(angle=125, alt=35)
+
+glass_card = rect(260, 150, radius=24, fill="#ffffff")
+  | place(at=anchor("center"))
+  | fill_opacity(0.08)
+  | fx_grad_overlay([(0, "#38bdf844"), (1, "#a855f733")], angle=120, opacity=0.85)
+  | fx_inner_glow(blur=14, choke=0.1, color="#ffffff55", blend="screen")
+  | fx_bevel(size=6, depth=130, soften=1, style="inner")
+  | fx_stroke(size=2, pos="inside", stops=[(0, "#38bdf8"), (1, "#f472b6")], angle=120)
+  | fx_shadow(blur=22, dist=14, angle=125, spread=0.1, color="#020617cc", global=true)
+
+neon_title = text("STRATA FX", size=38, weight=800, color="#f8fafc")
+  | place(at=anchor("center"))
+  | fx_outer_glow(blur=16, spread=0.2, color="#38bdf8dd", blend="screen")
+  | fx_stroke(size=2, color="#0ea5e9", pos="outside")
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("fx_* script failed");
+        assert_eq!(report.visible_layers, 2);
+        assert!(report.layers[0].active_styles.iter().any(|s| s == "bevel_emboss"));
+        assert!(report.layers[0].active_styles.iter().any(|s| s == "stroke_in"));
+        assert!((report.layers[0].fill_opacity - 0.08).abs() < 0.01);
+
+        let psd = strata_core::encode_psd_bytes(&scene);
+        let doc = strata_core::decode_psd_bytes(&psd, Path::new("fx_pipe.psd")).expect("decode fx_pipe.psd");
+        assert_eq!(doc.global_light_angle, 125);
+        assert_eq!(doc.layers.len(), 2);
+        assert_eq!(doc.layers[0].styles.gradient_overlays.len(), 1);
+        assert!(doc.layers[1].styles.outer_glow.is_some());
     }
 }

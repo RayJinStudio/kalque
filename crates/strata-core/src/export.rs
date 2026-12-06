@@ -1,5 +1,8 @@
-//! Multi-format exporters: PNG, JPEG, Lossless WebP (`.webp`), PackBits RLE Adobe `.psd` (`8BPS` with `luni` Unicode & `lsct` groups), GIMP `.gbr`, and `.svg`.
+//! Multi-format exporters: PNG, JPEG, Lossless WebP (`.webp`), PackBits RLE Adobe `.psd` (`8BPS` with `luni` Unicode,
+//! `lsct` groups, `iOpa` Fill Opacity, Image Resources `1037`/`1042`/`1049`, and `lfx2` ActionDescriptor Layer Styles),
+//! GIMP `.gbr`, and `.svg`.
 
+use crate::psd_fx::encode_lfx2_payload;
 use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::shapes::encode_gbr_v2_bytes;
 use crate::tile::TileSurface;
@@ -235,6 +238,34 @@ fn append_lsct_tagged_block(extra: &mut Vec<u8>, group_type: u32, section_blend:
     }
 }
 
+fn append_iopa_and_lfx2_blocks(extra: &mut Vec<u8>, layer: &Layer) {
+    if (layer.fill_opacity - 1.0).abs() > 1e-4 {
+        let fop_u8 = (layer.fill_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(b"iOpa");
+        extra.extend_from_slice(&4_u32.to_be_bytes());
+        extra.extend_from_slice(&[fop_u8, 0, 0, 0]);
+    }
+    if !layer.styles.is_empty() {
+        let payload = encode_lfx2_payload(&layer.styles);
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(b"lfx2");
+        extra.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        extra.extend_from_slice(&payload);
+    }
+}
+
+fn append_image_resource_block(buf: &mut Vec<u8>, res_id: u16, data: &[u8]) {
+    buf.extend_from_slice(b"8BIM");
+    buf.extend_from_slice(&res_id.to_be_bytes());
+    buf.extend_from_slice(&[0, 0]); // empty 2-byte padded Pascal name
+    buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    buf.extend_from_slice(data);
+    if data.len() % 2 != 0 {
+        buf.push(0);
+    }
+}
+
 fn append_pascal_name_padded4(extra: &mut Vec<u8>, name: &str) {
     let ascii: Vec<u8> = name
         .bytes()
@@ -249,7 +280,8 @@ fn append_pascal_name_padded4(extra: &mut Vec<u8>, name: &str) {
 }
 
 /// Encode a PackBits RLE-compressed multi-layer Adobe Photoshop `.psd` file (`8BPS` v1),
-/// preserving nested `lsct` layer groups, `luni` UTF-16BE Unicode names, blend modes, and clipping flags!
+/// preserving nested `lsct` layer groups, `luni` UTF-16BE Unicode names, `iOpa` Fill Opacity,
+/// `lfx2` ActionDescriptor Layer Styles, Global Lighting (`1037`/`1049`), and clipping flags!
 pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     let st = &scene.current;
     let cw = st.width;
@@ -268,7 +300,16 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     out.extend_from_slice(&3_u16.to_be_bytes());
 
     out.extend_from_slice(&0_u32.to_be_bytes()); // Color Mode Data
-    out.extend_from_slice(&0_u32.to_be_bytes()); // Image Resources
+
+    // Section 3: Image Resources (`1037` Global Lighting Angle, `1049` Global Altitude, `1042` Effects Visible)
+    let mut img_res = Vec::new();
+    let gl_ang = st.global_light_angle.round() as i32;
+    let gl_alt = st.global_light_altitude.round() as i32;
+    append_image_resource_block(&mut img_res, 1037, &gl_ang.to_be_bytes());
+    append_image_resource_block(&mut img_res, 1049, &gl_alt.to_be_bytes());
+    append_image_resource_block(&mut img_res, 1042, &[u8::from(st.effects_visible)]);
+    out.extend_from_slice(&(img_res.len() as u32).to_be_bytes());
+    out.extend_from_slice(&img_res);
 
     let mut layer_info = Vec::new();
     let layer_count = entries.len() as i16;
@@ -341,6 +382,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
                 append_pascal_name_padded4(&mut extra, &layer.name);
                 append_luni_tagged_block(&mut extra, &layer.name);
                 append_lsct_tagged_block(&mut extra, 1, Some(section_key));
+                append_iopa_and_lfx2_blocks(&mut extra, layer);
 
                 layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                 layer_info.extend_from_slice(&extra);
@@ -403,6 +445,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
                 extra.extend_from_slice(&0_u32.to_be_bytes());
                 append_pascal_name_padded4(&mut extra, &layer.name);
                 append_luni_tagged_block(&mut extra, &layer.name);
+                append_iopa_and_lfx2_blocks(&mut extra, layer);
 
                 layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                 layer_info.extend_from_slice(&extra);

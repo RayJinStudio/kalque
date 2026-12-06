@@ -24,7 +24,7 @@ function toolsSchema() {
   return [
     {
       name: "eval",
-      description: `Run Strata-Pipe v0.5 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n${specPipe}`,
+      description: `Run Strata-Pipe v0.6 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n${specPipe}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -45,7 +45,7 @@ function toolsSchema() {
         properties: {
           topic: {
             type: "string",
-            enum: ["blend", "color", "select", "warp", "text", "mask", "group", "paint", "psd", "io"],
+            enum: ["blend", "color", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
           },
           layer: { type: "string" },
           lint: { type: "boolean" },

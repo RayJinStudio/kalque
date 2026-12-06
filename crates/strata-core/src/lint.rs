@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 pub struct LayerAudit {
     pub name: String,
     pub bbox: [i32; 4],
+    pub fill_opacity: f32,
+    pub active_styles: Vec<String>,
     pub overflow_pct: f32,
     pub wcag_ratio: Option<f32>,
     pub wcag_grade: Option<String>,
@@ -63,6 +65,12 @@ impl SceneLintReport {
             }
             if l.tear_pixels > 0 {
                 out.push_str(&format!(" TEAR={}px", l.tear_pixels));
+            }
+            if (l.fill_opacity - 1.0).abs() > 0.005 {
+                out.push_str(&format!(" FILL={:.0}%", l.fill_opacity * 100.0));
+            }
+            if !l.active_styles.is_empty() {
+                out.push_str(&format!(" FX=[{}]", l.active_styles.join(",")));
             }
         }
         for w in &self.warnings {
@@ -244,9 +252,16 @@ pub fn audit_scene(scene: &CanvasScene) -> SceneLintReport {
             ));
         }
 
+        let active_styles = if st.effects_visible {
+            layer.styles.active_effect_names()
+        } else {
+            Vec::new()
+        };
         layer_audits.push(LayerAudit {
             name: layer.name.clone(),
             bbox,
+            fill_opacity: layer.fill_opacity,
+            active_styles,
             overflow_pct,
             wcag_ratio,
             wcag_grade,

@@ -1,5 +1,5 @@
-//! `strata-core` v0.5.0: Pure-Rust GIMP-parity compositor, multi-channel PSD/PSB layer parser & importer,
-//! brush/smudge/heal/dodge-burn/convolve engine, WebP/SVG/GBR I/O, selection/matting & perspective/liquify kernel.
+//! `strata-core` v0.6.0: Pure-Rust GIMP-parity compositor, multi-channel PSD/PSB layer & Layer Styles (`lrFX` + `lfx2` + `SoCo`/`GdFl`)
+//! parser & non-destructive renderer, brush/smudge/heal/dodge-burn/convolve engine, WebP/SVG/GBR I/O, selection/matting & perspective/liquify kernel.
 
 pub mod color;
 pub mod export;
@@ -7,6 +7,7 @@ pub mod filters;
 pub mod lint;
 pub mod paint;
 pub mod psd;
+pub mod psd_fx;
 pub mod scene;
 pub mod select;
 pub mod shapes;
@@ -26,6 +27,12 @@ pub use paint::{BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec};
 pub use psd::{
     decode_psd_bytes, import_psd_into_scene, load_psd_file, load_psd_merged_surface, PsdColorMode,
     PsdDocument, PsdExtraChannel,
+};
+pub use psd_fx::{
+    decode_action_descriptor, encode_action_descriptor, encode_lfx2_payload, parse_lfx2_block,
+    parse_lrfx_block, ActionDescriptor, BevelKind, BevelStyle, ColorOverlayStyle, DescRefItem,
+    DescValue, GlowStyle, GradientOverlayStyle, LayerStyles, SatinStyle, ShadowStyle,
+    StrokePosition, StrokeStyle, StyleFill, StyleGradKind,
 };
 pub use scene::{union_children_bbox, CanvasScene, Layer, LayerKind};
 pub use tile::TileSurface;
@@ -97,10 +104,12 @@ mod tests {
             x: 29,
             y: 29,
             opacity: 1.0,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: None,
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
 
@@ -111,10 +120,12 @@ mod tests {
             x: 0,
             y: 0,
             opacity: 1.0,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: Some("mask_disc".to_string()),
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
 
@@ -217,10 +228,12 @@ mod tests {
             x: 100,
             y: 90,
             opacity: 1.0,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: None,
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
         let psd = encode_psd_bytes(&scene);
@@ -306,7 +319,6 @@ mod tests {
 
     #[test]
     fn psd_multichannel_nested_groups_luni_cmyk_zip_pred_and_psb_work() {
-        // 1. Lossless Nested Group (`lsct`) + Unicode (`luni`) + Clipping Mask (`clipping=1`) Round-Trip!
         let mut scene = CanvasScene::new();
         scene.current.width = 240;
         scene.current.height = 180;
@@ -319,10 +331,12 @@ mod tests {
             x: 0,
             y: 0,
             opacity: 1.0,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: None,
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
 
@@ -333,10 +347,12 @@ mod tests {
             x: 40,
             y: 40,
             opacity: 1.0,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: None,
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         };
         let clipped_accent = Layer {
@@ -346,10 +362,12 @@ mod tests {
             x: 30,
             y: 35,
             opacity: 0.85,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Screen,
             visible: true,
             is_helper: false,
             clip_to: Some("卡片蒙版基底".to_string()),
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         };
         scene.upsert_layer(Layer {
@@ -362,10 +380,12 @@ mod tests {
             x: 0,
             y: 0,
             opacity: 0.92,
+            fill_opacity: 1.0,
             blend_mode: BlendMode::Normal,
             visible: true,
             is_helper: false,
             clip_to: None,
+            styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
 
@@ -383,12 +403,9 @@ mod tests {
         assert_eq!(found_clipped.clip_to.as_deref(), Some("卡片蒙版基底"));
         assert_eq!(found_clipped.blend_mode, BlendMode::Screen);
 
-        // 2. Synthesize a 16-bit Multi-Channel CMYK (`color_mode = 4`, `bps = 16`) PSB v2 (`version = 2`)
-        //    with `ZIP_PRED` (`compression = 3`), User Layer Mask (`channel_id = -2`), and Extra Spot Channel (`0x0415`)!
         let w = 8_usize;
         let h = 6_usize;
         let zip_pred_16 = |val_u16: u16| -> Vec<u8> {
-            // Horizontal delta of a constant u16 row `[val, val, ...]` is `[val, 0, 0, ...]`!
             let mut raw = Vec::with_capacity(w * h * 2);
             for _ in 0..h {
                 raw.extend_from_slice(&val_u16.to_be_bytes());
@@ -400,12 +417,11 @@ mod tests {
             z.write_all(&raw).expect("zlib write");
             let compressed = z.finish().expect("zlib finish");
             let mut ch_blob = Vec::with_capacity(2 + compressed.len());
-            ch_blob.extend_from_slice(&3_u16.to_be_bytes()); // PSD_COMP_ZIP_PRED = 3!
+            ch_blob.extend_from_slice(&3_u16.to_be_bytes());
             ch_blob.extend_from_slice(&compressed);
             ch_blob
         };
 
-        // Pure Photoshop Cyan in white-zero CMYK: C=0 (100% ink), M=65535, Y=65535, K=65535, Alpha=65535, Mask=32768 (50%)
         let c_ch = zip_pred_16(0);
         let m_ch = zip_pred_16(65535);
         let y_ch = zip_pred_16(65535);
@@ -415,16 +431,15 @@ mod tests {
 
         let mut psb = Vec::new();
         psb.extend_from_slice(b"8BPS");
-        psb.extend_from_slice(&2_u16.to_be_bytes()); // PSB version = 2!
+        psb.extend_from_slice(&2_u16.to_be_bytes());
         psb.extend_from_slice(&[0_u8; 6]);
-        psb.extend_from_slice(&6_u16.to_be_bytes()); // 4 CMYK + 1 Transparency + 1 Spot Gold!
+        psb.extend_from_slice(&6_u16.to_be_bytes());
         psb.extend_from_slice(&(h as u32).to_be_bytes());
         psb.extend_from_slice(&(w as u32).to_be_bytes());
-        psb.extend_from_slice(&16_u16.to_be_bytes()); // 16-bit!
-        psb.extend_from_slice(&4_u16.to_be_bytes()); // PSD_CMYK = 4!
-        psb.extend_from_slice(&0_u32.to_be_bytes()); // Color mode len = 0
+        psb.extend_from_slice(&16_u16.to_be_bytes());
+        psb.extend_from_slice(&4_u16.to_be_bytes());
+        psb.extend_from_slice(&0_u32.to_be_bytes());
 
-        // Image Resource `1045` (`0x0415` `PSD_ALPHA_NAMES_UNI`): ["Transparency", "Spot Gold"]
         let mut uni_res_payload = Vec::new();
         for s in ["Transparency", "Spot Gold"] {
             let u16s: Vec<u16> = s.encode_utf16().collect();
@@ -436,7 +451,7 @@ mod tests {
         let mut img_res = Vec::new();
         img_res.extend_from_slice(b"8BIM");
         img_res.extend_from_slice(&1045_u16.to_be_bytes());
-        img_res.extend_from_slice(&[0, 0]); // empty even-padded Pascal name
+        img_res.extend_from_slice(&[0, 0]);
         img_res.extend_from_slice(&(uni_res_payload.len() as u32).to_be_bytes());
         img_res.extend_from_slice(&uni_res_payload);
         if img_res.len() % 2 != 0 {
@@ -445,14 +460,13 @@ mod tests {
         psb.extend_from_slice(&(img_res.len() as u32).to_be_bytes());
         psb.extend_from_slice(&img_res);
 
-        // Layer & Mask Section (64-bit lengths for PSB v2!)
         let mut li = Vec::new();
-        li.extend_from_slice(&(-1_i16).to_be_bytes()); // 1 layer + merged transparency
+        li.extend_from_slice(&(-1_i16).to_be_bytes());
         li.extend_from_slice(&0_i32.to_be_bytes());
         li.extend_from_slice(&0_i32.to_be_bytes());
         li.extend_from_slice(&(h as i32).to_be_bytes());
         li.extend_from_slice(&(w as i32).to_be_bytes());
-        li.extend_from_slice(&6_u16.to_be_bytes()); // C(0), M(1), Y(2), K(3), A(-1), UserMask(-2)
+        li.extend_from_slice(&6_u16.to_be_bytes());
         for (cid, blob) in [
             (0_i16, &c_ch),
             (1, &m_ch),
@@ -469,15 +483,14 @@ mod tests {
         li.extend_from_slice(&[255, 0, 0, 0]);
 
         let mut extra = Vec::new();
-        // 20-byte LayerMask record covering `[0, 0, w, h]`, `def_color = 0`, `flags = 0` (enabled)
         extra.extend_from_slice(&20_u32.to_be_bytes());
         extra.extend_from_slice(&0_i32.to_be_bytes());
         extra.extend_from_slice(&0_i32.to_be_bytes());
         extra.extend_from_slice(&(h as i32).to_be_bytes());
         extra.extend_from_slice(&(w as i32).to_be_bytes());
         extra.extend_from_slice(&[0_u8, 0, 0, 0]);
-        extra.extend_from_slice(&0_u32.to_be_bytes()); // blending ranges
-        extra.extend_from_slice(&[7, b'C', b'y', b'a', b'n', b'I', b'n', b'k']); // 1+7=8 (divisible by 4)
+        extra.extend_from_slice(&0_u32.to_be_bytes());
+        extra.extend_from_slice(&[7, b'C', b'y', b'a', b'n', b'I', b'n', b'k']);
 
         li.extend_from_slice(&(extra.len() as u32).to_be_bytes());
         li.extend_from_slice(&extra);
@@ -495,7 +508,6 @@ mod tests {
         psb.extend_from_slice(&(lmi.len() as u64).to_be_bytes());
         psb.extend_from_slice(&lmi);
 
-        // Merged Image Data Section: Raw (`compression = 0`) across 6 channels (C, M, Y, K, Alpha, Spot Gold=49152)
         psb.extend_from_slice(&0_u16.to_be_bytes());
         for val in [0_u16, 65535, 65535, 65535, 65535, 49152] {
             for _ in 0..(w * h) {
@@ -508,11 +520,361 @@ mod tests {
         assert_eq!(psb_doc.color_mode, PsdColorMode::Cmyk);
         assert_eq!(psb_doc.layers.len(), 1);
         let cyan_px = psb_doc.layers[0].surface.get(2, 2).to_perceptual_srgba();
-        // Pure cyan (0, 1, 1) masked by 50% user layer mask!
         assert!(cyan_px[0] < 0.02 && cyan_px[1] > 0.98 && cyan_px[2] > 0.98);
-        assert!((cyan_px[3] - 0.5).abs() < 0.02, "User layer mask (-2) should halve alpha to ~0.5, got {}", cyan_px[3]);
+        assert!((cyan_px[3] - 0.5).abs() < 0.02);
         assert_eq!(psb_doc.extra_channels.len(), 1);
         assert_eq!(psb_doc.extra_channels[0].name, "Spot Gold");
         assert!((psb_doc.extra_channels[0].surface.get(2, 2).0[3] - 0.75).abs() < 0.02);
+    }
+
+    #[test]
+    fn legacy_lrfx_binary_styles_parse_and_render() {
+        // Build a complete Photoshop 5.0 `lrFX` binary block (`cmnS`, `dsdw`, `isdw`, `oglw`, `iglw`, `bevl`, `sofi`)
+        let push_u16_rgb = |buf: &mut Vec<u8>, r: u16, g: u16, b: u16| {
+            buf.extend_from_slice(&0_u16.to_be_bytes()); // space = 0 (RGB)
+            buf.extend_from_slice(&r.to_be_bytes());
+            buf.extend_from_slice(&g.to_be_bytes());
+            buf.extend_from_slice(&b.to_be_bytes());
+            buf.extend_from_slice(&0_u16.to_be_bytes());
+        };
+        let fx16 = |val: f32| -> [u8; 4] { ((val * 65536.0) as i32).to_be_bytes() };
+
+        let mut lrfx = Vec::new();
+        lrfx.extend_from_slice(&0_u16.to_be_bytes()); // version = 0
+        lrfx.extend_from_slice(&7_u16.to_be_bytes()); // count = 7
+
+        // 1. `cmnS` (size = 7)
+        lrfx.extend_from_slice(b"8BIMcmnS");
+        lrfx.extend_from_slice(&7_u32.to_be_bytes());
+        lrfx.extend_from_slice(&0_u32.to_be_bytes());
+        lrfx.push(1); // visible = true
+        lrfx.extend_from_slice(&0_u16.to_be_bytes());
+
+        // 2 & 3. `dsdw` & `isdw` (ver = 2, size = 51)
+        for key in [b"dsdw", b"isdw"] {
+            lrfx.extend_from_slice(b"8BIM");
+            lrfx.extend_from_slice(key);
+            lrfx.extend_from_slice(&51_u32.to_be_bytes());
+            lrfx.extend_from_slice(&2_u32.to_be_bytes()); // ver = 2
+            lrfx.extend_from_slice(&fx16(6.0)); // blur = 6px
+            lrfx.extend_from_slice(&fx16(10.0)); // intensity = 10%
+            lrfx.extend_from_slice(&fx16(90.0)); // angle = 90° (shadow straight down)
+            lrfx.extend_from_slice(&fx16(10.0)); // distance = 10px
+            push_u16_rgb(&mut lrfx, 0, 0, 0);
+            lrfx.extend_from_slice(b"8BIMmul ");
+            lrfx.push(1); // enabled
+            lrfx.push(0); // anglefx = false
+            lrfx.push(204); // opacity ~0.8
+            push_u16_rgb(&mut lrfx, 0, 0, 0); // natcolor
+        }
+
+        // 4. `oglw` (ver = 2, size = 42)
+        lrfx.extend_from_slice(b"8BIMoglw");
+        lrfx.extend_from_slice(&42_u32.to_be_bytes());
+        lrfx.extend_from_slice(&2_u32.to_be_bytes());
+        lrfx.extend_from_slice(&fx16(8.0));
+        lrfx.extend_from_slice(&fx16(20.0));
+        push_u16_rgb(&mut lrfx, 0, 50000, 65535);
+        lrfx.extend_from_slice(b"8BIMscrn");
+        lrfx.push(1);
+        lrfx.push(220);
+        push_u16_rgb(&mut lrfx, 0, 50000, 65535);
+
+        // 5. `iglw` (ver = 2, size = 43)
+        lrfx.extend_from_slice(b"8BIMiglw");
+        lrfx.extend_from_slice(&43_u32.to_be_bytes());
+        lrfx.extend_from_slice(&2_u32.to_be_bytes());
+        lrfx.extend_from_slice(&fx16(5.0));
+        lrfx.extend_from_slice(&fx16(0.0));
+        push_u16_rgb(&mut lrfx, 65535, 65535, 65535);
+        lrfx.extend_from_slice(b"8BIMscrn");
+        lrfx.push(1);
+        lrfx.push(180);
+        lrfx.push(1); // invert = center glow!
+        push_u16_rgb(&mut lrfx, 65535, 65535, 65535);
+
+        // 6. `bevl` (ver = 2, size = 78)
+        lrfx.extend_from_slice(b"8BIMbevl");
+        lrfx.extend_from_slice(&78_u32.to_be_bytes());
+        lrfx.extend_from_slice(&2_u32.to_be_bytes());
+        lrfx.extend_from_slice(&120_i32.to_be_bytes());
+        lrfx.extend_from_slice(&4_u32.to_be_bytes()); // strength
+        lrfx.extend_from_slice(&5_u32.to_be_bytes()); // blur
+        lrfx.extend_from_slice(b"8BIMscrn8BIMmul ");
+        push_u16_rgb(&mut lrfx, 65535, 65535, 65535);
+        push_u16_rgb(&mut lrfx, 0, 0, 0);
+        lrfx.extend_from_slice(&[2, 190, 190, 1, 1, 0]); // InnerBevel, enabled, global, up
+        push_u16_rgb(&mut lrfx, 65535, 65535, 65535);
+        push_u16_rgb(&mut lrfx, 0, 0, 0);
+
+        // 7. `sofi` (ver = 2, size = 34)
+        lrfx.extend_from_slice(b"8BIMsofi");
+        lrfx.extend_from_slice(&34_u32.to_be_bytes());
+        lrfx.extend_from_slice(&2_u32.to_be_bytes());
+        lrfx.extend_from_slice(b"8BIMnorm");
+        push_u16_rgb(&mut lrfx, 65535, 10000, 20000);
+        lrfx.push(255); // opacity = 1.0
+        lrfx.push(1); // enabled = 1
+        push_u16_rgb(&mut lrfx, 65535, 10000, 20000);
+
+        let parsed = parse_lrfx_block(&lrfx).expect("lrFX parse failed");
+        assert!(parsed.enabled);
+        assert_eq!(parsed.drop_shadows.len(), 1);
+        assert_eq!(parsed.inner_shadows.len(), 1);
+        assert!(parsed.outer_glow.is_some());
+        assert!(parsed.inner_glow.as_ref().is_some_and(|g| g.source_center));
+        assert!(parsed.bevel_emboss.is_some());
+        assert_eq!(parsed.color_overlays.len(), 1);
+
+        // Render onto a bright scene and verify both Drop Shadow below (`y = 58`) and Solid Color Overlay inside (`40, 40`)
+        let mut scene = CanvasScene::new();
+        scene.current.width = 100;
+        scene.current.height = 100;
+        scene.current.bg_color = Srgb8([220, 225, 235, 255]).to_premul_linear();
+        scene.upsert_layer(Layer {
+            name: "legacy_box".to_string(),
+            kind: LayerKind::Raster,
+            surface: TileSurface::new_filled(30, 20, Srgb8([40, 120, 240, 255]).to_premul_linear()),
+            x: 35,
+            y: 30,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            visible: true,
+            is_helper: false,
+            clip_to: None,
+            styles: parsed,
+            telemetry: PaintTelemetry::default(),
+        });
+        let flat = scene.flatten();
+        // Inside box (`50, 40`): red-dominant from `sofi` Color Overlay (`65535, 10000, 20000`)!
+        // At center (50, 40), `sofi` red Color Overlay + `iglw` white Center-source Inner Glow (`invert=1`) both apply;
+        // near the inner left edge (37, 44), `iglw` center glow fades so `sofi` red strongly dominates!
+        // 1) `sofi` red Color Overlay flips base blue (40,120,240) to red-dominant + `iglw` white center glow:
+        let center_glow = flat.get(50, 40).to_perceptual_srgba();
+        assert!(center_glow[0] > center_glow[2] + 0.08 && center_glow[1] > 0.5, "Expected red+center-glow at (50,40), got {center_glow:?}");
+        // 2) `bevl` 120° InnerBevel makes top-left bevel edge (37, 42) brighter than bottom-right bevel shadow (63, 48):
+        let bevel_tl_lum = flat.get(37, 42).relative_luminance();
+        let bevel_br_lum = flat.get(63, 48).relative_luminance();
+        assert!(bevel_tl_lum > bevel_br_lum * 1.25, "Expected 120deg bevel highlight > shadow: {bevel_tl_lum} vs {bevel_br_lum}");
+        // 3) `oglw` cyan Screen Outer Glow outside left edge (32, 40) lifts blue channel above neutral gray background:
+        let glow_left = flat.get(32, 40).to_perceptual_srgba();
+        let bg_ref = flat.get(5, 5).to_perceptual_srgba();
+        assert!(glow_left[2] > bg_ref[2] + 0.03, "Expected cyan outer glow at (32,40): {glow_left:?} vs {bg_ref:?}");
+        // Below box (`50, 56`): darkened by `dsdw` Drop Shadow (`angle = 90°`, `distance = 10px`) relative to untouched corner (`5, 5`)!
+        let corner_lum = flat.get(5, 5).relative_luminance();
+        let shadow_lum = flat.get(50, 56).relative_luminance();
+        assert!(shadow_lum < corner_lum * 0.75, "Expected drop shadow darkening below box: {shadow_lum} vs {corner_lum}");
+    }
+
+    #[test]
+    fn modern_lfx2_multi_styles_fill_opacity_and_psd_roundtrip() {
+        let mut styles = LayerStyles {
+            enabled: true,
+            scale_pct: 100.0,
+            drop_shadows: vec![
+                ShadowStyle {
+                    enabled: true,
+                    blend_mode: BlendMode::Multiply,
+                    color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+                    opacity: 0.70,
+                    angle_deg: 120.0,
+                    use_global_light: true,
+                    distance: 8.0,
+                    spread: 0.15,
+                    size: 10.0,
+                    noise: 0.0,
+                    layer_knock_out: true,
+                },
+                ShadowStyle {
+                    enabled: true,
+                    blend_mode: BlendMode::Multiply,
+                    color: Srgb8([15, 23, 42, 255]).to_premul_linear(),
+                    opacity: 0.45,
+                    angle_deg: 90.0,
+                    use_global_light: false,
+                    distance: 18.0,
+                    spread: 0.0,
+                    size: 20.0,
+                    noise: 0.0,
+                    layer_knock_out: true,
+                },
+            ],
+            inner_shadows: vec![ShadowStyle {
+                enabled: true,
+                blend_mode: BlendMode::Multiply,
+                color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+                opacity: 0.55,
+                angle_deg: 120.0,
+                use_global_light: true,
+                distance: 4.0,
+                spread: 0.1,
+                size: 6.0,
+                noise: 0.0,
+                layer_knock_out: true,
+            }],
+            outer_glow: Some(GlowStyle {
+                enabled: true,
+                blend_mode: BlendMode::Screen,
+                fill: StyleFill::Solid(Srgb8([56, 189, 248, 255]).to_premul_linear()),
+                opacity: 0.80,
+                spread: 0.2,
+                size: 12.0,
+                range: 0.5,
+                source_center: false,
+            }),
+            inner_glow: None,
+            bevel_emboss: Some(BevelStyle {
+                size: 5.0,
+                depth_pct: 130.0,
+                ..Default::default()
+            }),
+            satin: Some(SatinStyle {
+                opacity: 0.35,
+                distance: 8.0,
+                size: 10.0,
+                ..Default::default()
+            }),
+            color_overlays: Vec::new(),
+            gradient_overlays: Vec::new(),
+            strokes: vec![
+                StrokeStyle {
+                    enabled: true,
+                    position: StrokePosition::Outside,
+                    blend_mode: BlendMode::Normal,
+                    opacity: 1.0,
+                    size: 4.0,
+                    fill: StyleFill::Solid(Srgb8([251, 191, 36, 255]).to_premul_linear()),
+                },
+                StrokeStyle {
+                    enabled: true,
+                    position: StrokePosition::Inside,
+                    blend_mode: BlendMode::Normal,
+                    opacity: 0.9,
+                    size: 2.0,
+                    fill: StyleFill::Gradient {
+                        stops: vec![
+                            (0.0, Srgb8([56, 189, 248, 255]).to_premul_linear()),
+                            (1.0, Srgb8([168, 85, 247, 255]).to_premul_linear()),
+                        ],
+                        kind: StyleGradKind::Linear,
+                        angle_deg: 90.0,
+                        scale_pct: 100.0,
+                        reverse: false,
+                        offset_pct: (0.0, 0.0),
+                    },
+                },
+            ],
+        };
+        let _ = &mut styles;
+
+        let mut scene = CanvasScene::new();
+        scene.current.width = 160;
+        scene.current.height = 140;
+        scene.current.bg_color = Srgb8([15, 23, 42, 255]).to_premul_linear();
+        scene.current.global_light_angle = 135.0;
+        scene.current.global_light_altitude = 35.0;
+
+        // Hollow Glassmorphism layer (`fill_opacity = 0.0`, `iOpa` = 0): base fill is invisible, but strokes/glows/shadows remain 100% crisp!
+        scene.upsert_layer(Layer {
+            name: "玻璃拟态徽章".to_string(),
+            kind: LayerKind::Shape,
+            surface: shapes::render_rounded_rect(70, 50, 12.0, Some(Srgb8([255, 0, 0, 255]).to_premul_linear()), None, 0.0),
+            x: 45,
+            y: 45,
+            opacity: 1.0,
+            fill_opacity: 0.0,
+            blend_mode: BlendMode::Normal,
+            visible: true,
+            is_helper: false,
+            clip_to: None,
+            styles: styles.clone(),
+            telemetry: PaintTelemetry::default(),
+        });
+
+        let psd_bytes = encode_psd_bytes(&scene);
+        let rt_doc = decode_psd_bytes(&psd_bytes, Path::new("lfx2_multi.psd")).expect("lfx2 PSD roundtrip failed");
+        assert_eq!(rt_doc.global_light_angle, 135);
+        assert_eq!(rt_doc.global_light_altitude, 35);
+        assert!(rt_doc.effects_visible);
+        assert_eq!(rt_doc.layers.len(), 1);
+
+        let rt_layer = &rt_doc.layers[0];
+        assert_eq!(rt_layer.name, "玻璃拟态徽章");
+        assert!(rt_layer.fill_opacity < 0.01, "Expected iOpa fill_opacity=0.0, got {}", rt_layer.fill_opacity);
+        assert_eq!(rt_layer.styles.drop_shadows.len(), 2, "Expected 2 dropShadowMulti items");
+        assert_eq!(rt_layer.styles.inner_shadows.len(), 1);
+        assert!(rt_layer.styles.outer_glow.is_some());
+        assert!(rt_layer.styles.bevel_emboss.is_some());
+        assert!(rt_layer.styles.satin.is_some());
+        assert_eq!(rt_layer.styles.strokes.len(), 2, "Expected 2 frameFXMulti strokes");
+        assert_eq!(rt_layer.styles.strokes[0].position, StrokePosition::Outside);
+        assert_eq!(rt_layer.styles.strokes[1].position, StrokePosition::Inside);
+
+        let flat = scene.flatten();
+        // Outside stroke at top border (`x=80, y=43` — 2px outside `y=45`): bright amber (`251, 191, 36`)!
+        let stroke_px = flat.get(80, 44).to_perceptual_srgba();
+        assert!(stroke_px[0] > 0.85 && stroke_px[1] > 0.65 && stroke_px[2] < 0.35, "Expected amber outside stroke at (80,43), got {stroke_px:?}");
+        // Center of hollow layer (`x=80, y=70`): red base fill (`255,0,0`) is suppressed by `fill_opacity = 0.0`!
+        let center_px = flat.get(80, 70).to_perceptual_srgba();
+        assert!(center_px[0] < 0.25, "Expected red base fill suppressed by fill_opacity=0, got {center_px:?}");
+    }
+
+    #[test]
+    fn psd_soco_and_gdfl_fill_layers_with_user_mask() {
+        // Build a synthetic PSD containing a `SoCo` (LbCl CIE Lab color!) Fill Layer with a 50% User Layer Mask (`-2`)
+        let w = 16_u32;
+        let h = 12_u32;
+        let mut soco_desc = ActionDescriptor::new("null");
+        let mut lab_col = ActionDescriptor::new("LbCl");
+        lab_col.push("Lmnc", DescValue::Doub(75.0));
+        lab_col.push("A   ", DescValue::Doub(-35.0));
+        lab_col.push("B   ", DescValue::Doub(25.0));
+        soco_desc.push("Clr ", DescValue::Objc(lab_col));
+        let mut soco_payload = Vec::new();
+        soco_payload.extend_from_slice(&16_u32.to_be_bytes());
+        soco_payload.extend_from_slice(&encode_action_descriptor(&soco_desc));
+        if soco_payload.len() % 4 != 0 {
+            let pad = 4 - (soco_payload.len() % 4);
+            soco_payload.resize(soco_payload.len() + pad, 0);
+        }
+
+        let solid_col = psd_fx::parse_soco_fill_block(&soco_payload).expect("SoCo Lab parse failed");
+        let srgb = solid_col.to_perceptual_srgba();
+        // Negative `a*` (-35) + positive `b*` (+25) => bright mint green (`G > R`)!
+        assert!(srgb[1] > srgb[0] + 0.15, "Expected Lab green-ish SoCo color, got {srgb:?}");
+
+        // Also test `GdFl` Gradient Fill block parsing & rendering
+        let mut gdfl_desc = ActionDescriptor::new("null");
+        gdfl_desc.push(
+            "Angl",
+            DescValue::UntF {
+                unit: *b"#Ang",
+                val: 0.0,
+            },
+        );
+        gdfl_desc.push(
+            "Type",
+            DescValue::Enum {
+                type_id: "GrdT".to_string(),
+                value: "Lnr ".to_string(),
+            },
+        );
+        gdfl_desc.push(
+            "Grad",
+            DescValue::Objc(psd_fx::encode_desc_gradient(&[
+                (0.0, Srgb8([255, 0, 0, 255]).to_premul_linear()),
+                (1.0, Srgb8([0, 0, 255, 255]).to_premul_linear()),
+            ])),
+        );
+        let mut gdfl_payload = Vec::new();
+        gdfl_payload.extend_from_slice(&16_u32.to_be_bytes());
+        gdfl_payload.extend_from_slice(&encode_action_descriptor(&gdfl_desc));
+        let grad_spec = psd_fx::parse_gdfl_fill_block(&gdfl_payload).expect("GdFl parse failed");
+        let grad_surf = psd_fx::render_gradient_fill_surface(w, h, &grad_spec);
+        let left_px = grad_surf.get(1, 6).to_perceptual_srgba();
+        let right_px = grad_surf.get(14, 6).to_perceptual_srgba();
+        assert!(left_px[0] > 0.8 && left_px[2] < 0.25);
+        assert!(right_px[2] > 0.8 && right_px[0] < 0.25);
     }
 }

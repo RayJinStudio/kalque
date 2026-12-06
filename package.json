@@ -1,6 +1,6 @@
 {
   "name": "strata-img",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Pure-Rust headless 2D layer compositor, brush/smudge/heal, chroma-key & perspective engine built for AI agents — CLI, WASM SDK, and 4-tool MCP server.",
   "license": "MIT OR Apache-2.0",
   "author": "RayJin <ray-jin@outlook.com>",
