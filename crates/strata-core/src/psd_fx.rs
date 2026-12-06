@@ -114,11 +114,12 @@ pub enum DescValue {
 struct DescCursor<'a> {
     buf: &'a [u8],
     pos: usize,
+    ibm_pc: bool,
 }
 
 impl<'a> DescCursor<'a> {
-    fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0 }
+    fn new(buf: &'a [u8], ibm_pc: bool) -> Self {
+        Self { buf, pos: 0, ibm_pc }
     }
 
     fn read_slice(&mut self, n: usize) -> Result<&'a [u8], String> {
@@ -144,27 +145,47 @@ impl<'a> DescCursor<'a> {
 
     fn read_u16(&mut self) -> Result<u16, String> {
         let s = self.read_slice(2)?;
-        Ok(u16::from_be_bytes([s[0], s[1]]))
+        Ok(if self.ibm_pc {
+            u16::from_le_bytes([s[0], s[1]])
+        } else {
+            u16::from_be_bytes([s[0], s[1]])
+        })
     }
 
     fn read_u32(&mut self) -> Result<u32, String> {
         let s = self.read_slice(4)?;
-        Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+        Ok(if self.ibm_pc {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
     }
 
     fn read_i32(&mut self) -> Result<i32, String> {
         let s = self.read_slice(4)?;
-        Ok(i32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+        Ok(if self.ibm_pc {
+            i32::from_le_bytes([s[0], s[1], s[2], s[3]])
+        } else {
+            i32::from_be_bytes([s[0], s[1], s[2], s[3]])
+        })
     }
 
     fn read_i64(&mut self) -> Result<i64, String> {
         let s = self.read_slice(8)?;
-        Ok(i64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+        Ok(if self.ibm_pc {
+            i64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+        } else {
+            i64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+        })
     }
 
     fn read_f64(&mut self) -> Result<f64, String> {
         let s = self.read_slice(8)?;
-        Ok(f64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+        Ok(if self.ibm_pc {
+            f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+        } else {
+            f64::from_be_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
+        })
     }
 
     fn read_fourcc(&mut self) -> Result<[u8; 4], String> {
@@ -191,9 +212,15 @@ impl<'a> DescCursor<'a> {
         Ok(String::from_utf16_lossy(&units))
     }
 
-    /// `load_key` in GIMP `psd-util.c` (lines 1266–1300): `u32 len`; if `len == 0`, read 4-char key, else `len` bytes.
+    /// `load_key` in GIMP `psd-util.c` (lines 1266–1300): `len` is BE `u32` (with LE fallback when `ibm_pc && be > 65536`).
     fn read_key(&mut self) -> Result<String, String> {
-        let raw_len = self.read_u32()? as usize;
+        let s = self.read_slice(4)?;
+        let be = u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize;
+        let raw_len = if self.ibm_pc && be > 65_536 {
+            u32::from_le_bytes([s[0], s[1], s[2], s[3]]) as usize
+        } else {
+            be
+        };
         let actual_len = if raw_len == 0 { 4 } else { raw_len };
         if actual_len > 65_536 {
             return Err(format!("Unreasonable ActionDescriptor key length {actual_len}"));
@@ -335,7 +362,15 @@ impl<'a> DescCursor<'a> {
 
 /// Decode a binary Photoshop `ActionDescriptor` from `buf`, returning `(descriptor, bytes_consumed)`.
 pub fn decode_action_descriptor(buf: &[u8]) -> Result<(ActionDescriptor, usize), String> {
-    let mut cur = DescCursor::new(buf);
+    decode_action_descriptor_endian(buf, false)
+}
+
+/// Endian-aware `ActionDescriptor` decoder (`ibm_pc = false` for `8BIM`, `true` for `MIB8` IBM PC format).
+pub fn decode_action_descriptor_endian(
+    buf: &[u8],
+    ibm_pc: bool,
+) -> Result<(ActionDescriptor, usize), String> {
+    let mut cur = DescCursor::new(buf, ibm_pc);
     let desc = cur.read_descriptor(0)?;
     Ok((desc, cur.pos))
 }
@@ -1309,7 +1344,11 @@ fn read_u16_color5(cur: &mut DescCursor<'_>) -> Result<[u16; 5], String> {
 
 /// Parse Photoshop 5.0 legacy `"lrFX"` binary layer effects block (`load_resource_lrfx` in GIMP `psd-layer-res-load.c`).
 pub fn parse_lrfx_block(buf: &[u8]) -> Result<LayerStyles, String> {
-    let mut cur = DescCursor::new(buf);
+    parse_lrfx_block_endian(buf, false)
+}
+
+pub fn parse_lrfx_block_endian(buf: &[u8], ibm_pc: bool) -> Result<LayerStyles, String> {
+    let mut cur = DescCursor::new(buf, ibm_pc);
     let _version = cur.read_u16()?;
     let count = cur.read_u16()? as usize;
     let mut styles = LayerStyles::default();
@@ -1318,8 +1357,10 @@ pub fn parse_lrfx_block(buf: &[u8]) -> Result<LayerStyles, String> {
         if cur.pos + 12 > buf.len() {
             break;
         }
-        let sig = cur.read_fourcc()?;
-        let effect_name = cur.read_fourcc()?;
+        let raw_sig = cur.read_fourcc()?;
+        let sig = if ibm_pc { [raw_sig[3], raw_sig[2], raw_sig[1], raw_sig[0]] } else { raw_sig };
+        let raw_eff = cur.read_fourcc()?;
+        let effect_name = if ibm_pc { [raw_eff[3], raw_eff[2], raw_eff[1], raw_eff[0]] } else { raw_eff };
         let entry_size = cur.read_u32()? as usize;
         let entry_start = cur.pos;
         if &sig != b"8BIM" && &sig != b"8B64" {
@@ -1828,12 +1869,14 @@ fn parse_stroke_desc(d: &ActionDescriptor) -> Option<StrokeStyle> {
 
 /// Parse modern Photoshop 6.0–CC `"lfx2"` / `"lfxs"` Object-Based Layer Effects block (`oe_version: u32`, `desc_version: u32`, `ActionDescriptor`).
 pub fn parse_lfx2_block(buf: &[u8]) -> Result<LayerStyles, String> {
+    parse_lfx2_block_endian(buf, false)
+}
+
+pub fn parse_lfx2_block_endian(buf: &[u8], ibm_pc: bool) -> Result<LayerStyles, String> {
     if buf.len() < 8 {
         return Err("lfx2 block shorter than 8-byte header".to_string());
     }
-    let _oe_version = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]);
-    let _desc_version = u32::from_be_bytes([buf[4], buf[5], buf[6], buf[7]]);
-    let (root, _) = decode_action_descriptor(&buf[8..])?;
+    let (root, _) = decode_action_descriptor_endian(&buf[8..], ibm_pc)?;
 
     let mut styles = LayerStyles {
         enabled: root.get_bool("masterFXSwitch", true),
@@ -2505,10 +2548,14 @@ pub fn encode_lfx2_payload(styles: &LayerStyles) -> Vec<u8> {
 
 /// Parse `"SoCo"` Solid Color Fill Layer tagged block (`u32 version = 16` + `ActionDescriptor`).
 pub fn parse_soco_fill_block(buf: &[u8]) -> Result<PremulRgba, String> {
+    parse_soco_fill_block_endian(buf, false)
+}
+
+pub fn parse_soco_fill_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PremulRgba, String> {
     if buf.len() < 4 {
         return Err("SoCo block < 4 bytes".to_string());
     }
-    let (desc, _) = decode_action_descriptor(&buf[4..])?;
+    let (desc, _) = decode_action_descriptor_endian(&buf[4..], ibm_pc)?;
     if let Some(c) = desc.get_objc("Clr ") {
         Ok(parse_desc_color(c))
     } else {
@@ -2518,10 +2565,17 @@ pub fn parse_soco_fill_block(buf: &[u8]) -> Result<PremulRgba, String> {
 
 /// Parse `"GdFl"` Gradient Fill Layer tagged block (`u32 version = 16` + `ActionDescriptor`).
 pub fn parse_gdfl_fill_block(buf: &[u8]) -> Result<GradientOverlayStyle, String> {
+    parse_gdfl_fill_block_endian(buf, false)
+}
+
+pub fn parse_gdfl_fill_block_endian(
+    buf: &[u8],
+    ibm_pc: bool,
+) -> Result<GradientOverlayStyle, String> {
     if buf.len() < 4 {
         return Err("GdFl block < 4 bytes".to_string());
     }
-    let (desc, _) = decode_action_descriptor(&buf[4..])?;
+    let (desc, _) = decode_action_descriptor_endian(&buf[4..], ibm_pc)?;
     let stops = desc
         .get_objc("Grad")
         .map(parse_desc_gradient_stops)

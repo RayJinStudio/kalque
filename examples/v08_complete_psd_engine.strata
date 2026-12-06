@@ -1,0 +1,71 @@
+# Strata v0.8.0 Showcase — Complete 1:1 GIMP file-psd Engine (Channel Mixer, Guides, 300 PPI, Bezier Masks & Styles)
+canvas(1200, 630, bg="#070b14", safe=48, ppi=300)
+global_light(angle=125, alt=35)
+guide(48, vertical=true)
+guide(1152, vertical=true)
+guide(315, vertical=false)
+
+# 1. Deep Atmospheric Backdrop + Photo Filter & Channel Mixer Grading
+bg_glow = gradient("radial", w=1200, h=630, stops=[(0.0, "#1e3a8a88"), (0.55, "#0f172a44"), (1.0, "#02061700")])
+warm_filter = adj_photo_filter(color="#38bdf8", density=0.18, preserve_lum=true)
+
+# 2. Left Showcase Card — Independent Clipping (`clbl = false`) + Bezier Vector Mask + Layer Styles
+left_card = rect(500, 420, radius=28, fill="#0f172a")
+  | place(64, 136)
+  | clip_group(false)
+  | color_tag(5)
+  | fx_grad_overlay(stops=[(0.0, "#0f172a"), (1.0, "#1e293b")], angle=135, opacity=0.95)
+  | fx_stroke(size=2, pos="inside", stops=[(0.0, "#38bdf8"), (0.5, "#818cf8"), (1.0, "#c084fc")])
+  | fx_shadow(blur=28, dist=14, angle=125, color="#000000aa")
+
+clipped_orb = gradient("radial", w=360, h=360, from=(180, 180), to=(355, 180), stops=[(0.0, "#38bdf877"), (0.55, "#6366f133"), (1.0, "#00000000")])
+  | place(180, 130)
+  | blend("screen")
+  | clip_to(left_card)
+
+# Bezier Donut Emblem with `Subtract` Hole + Clipped Channel Mixer (`mixr`)
+emblem = rect(1200, 630, fill="#f43f5e")
+  | vmask([
+      vmask_ellipse(314, 310, 92, 92, op="combine"),
+      vmask_ellipse(314, 310, 44, 44, op="subtract")
+    ])
+  | fx_bevel(size=7, depth=135, soften=2, style="inner")
+  | fx_outer_glow(blur=18, spread=0.12, color="#38bdf888")
+  | fx_stroke(size=3, color="#fbbf24", pos="outside")
+
+emblem_mixer = adj_channel_mixer(mono=false, r=(0.15, 0.20, 0.85, 0.05), g=(0.55, 0.35, 0.15, 0.02), b=(0.95, 0.10, 0.15, 0.0))
+  | clip_to(emblem)
+
+left_caption = text("TySh EngineData · SoLd/lnk2 SmartObject", font="cjk", size=20, weight=700, color="#e2e8f0")
+  | place(102, 438)
+left_sub = text("1005 300PPI · 1032 Guides · 1033 BGR · MIB8 LE", font="cjk", size=16, weight=400, color="#94a3b8")
+  | place(102, 474)
+
+# 3. Right Architecture Spec Panel — Glassmorphism (`iOpa`) + Knockout Accent
+right_panel = rect(520, 420, radius=28, fill="#1e293b")
+  | place(616, 136)
+  | fill_opacity(0.42)
+  | fx_stroke(size=2, pos="inside", color="#fbbf24aa")
+  | fx_inner_glow(blur=16, color="#38bdf833")
+  | fx_shadow(blur=26, dist=14, angle=125, color="#00000099")
+
+spec_title = text("GIMP file-psd 1:1 完整解析引擎", font="cjk", size=30, weight=700, color="#f8fafc")
+  | place(656, 178)
+  | fx_shadow(blur=8, dist=3, color="#000000aa")
+
+def spec_row(idx, label, detail) = group([
+  badge_pill(label, bg="#0ea5e933", fg="#7dd3fc", stroke="#38bdf866", size=15, pad=(14, 6)) | place(656, 244 + idx * 68),
+  text(detail, font="cjk", size=18, weight=600, color="#cbd5e1") | place(816, 249 + idx * 68)
+], isolated=false)
+
+r0 = spec_row(0, "Section 3", "1005..2999 全资源 · ICC · 路径 · 缩略图")
+r1 = spec_row(1, "TySh/Txt2", "PDF 字典 tdta · 多样式段 · 2x3 仿射矩阵")
+r2 = spec_row(2, "SoLd/lnk2", "内嵌 PNG/JPEG/PSD 解包 + 四点透视变换")
+r3 = spec_row(3, "MIB8 & Adj", "小端翻转 · mixr/expA/phfl/blwh · 白底去预乘")
+
+# 4. Header Badge & Master Exposure Polish
+top_badge = badge_pill("STRATA v0.8.0 · COMPLETE GIMP PSD/PSB PARSER", bg="#0f172aee", fg="#fbbf24", stroke="#fbbf2488", size=16, pad=(20, 8))
+  | place(64, 56)
+  | fx_outer_glow(blur=14, color="#fbbf2455")
+
+master_grade = adj_exposure(exp=0.06, offset=0.0, gamma=1.02)

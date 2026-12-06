@@ -11,7 +11,7 @@ mkdirSync(tmpOut, { recursive: true });
 
 // 1. Direct WASM SDK smoke test (PSD Adjustment Layers `levl`/`curv`/`hue2`/`blnc` + `vmsk` Bezier Vector Mask + `lfx2` Styles!)
 const strata = await loadStrata();
-assert.ok(strata.spec().includes("Strata-Pipe v0.7"));
+assert.ok(strata.spec().includes("Strata-Pipe v0.8"));
 assert.ok(strata.spec("psd").includes("vmsk"));
 
 const svgStar = new TextEncoder().encode(
@@ -84,7 +84,7 @@ const sendRpc = (obj) =>
   });
 
 const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-assert.equal(initResp.result.serverInfo.version, "0.7.0");
+assert.equal(initResp.result.serverInfo.version, "0.8.0");
 
 const outWebpPath = new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url).pathname;
 const evalResp = await sendRpc({
@@ -94,7 +94,7 @@ const evalResp = await sendRpc({
   params: {
     name: "eval",
     arguments: {
-      code: 'canvas(320, 180, bg="#0f172a", safe=16)\nb = badge_pill("NPX MCP v0.7", size=16) | place(at=anchor("center")) | fx_outer_glow(blur=12, color="#38bdf8aa")',
+      code: 'canvas(320, 180, bg="#0f172a", safe=16)\nb = badge_pill("NPX MCP v0.8", size=16) | place(at=anchor("center")) | fx_outer_glow(blur=12, color="#38bdf8aa")',
       out: [outWebpPath],
     },
   },

@@ -24,7 +24,7 @@ function toolsSchema() {
   return [
     {
       name: "eval",
-      description: `Run Strata-Pipe v0.7 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n${specPipe}`,
+      description: `Run Strata-Pipe v0.8 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n${specPipe}`,
       inputSchema: {
         type: "object",
         properties: {

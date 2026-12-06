@@ -1,4 +1,4 @@
-# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.7
+# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.8
 # Guarantees 0% syntax errors under grammar-constrained LLM generation.
 
 root           ::= ws-nl (stmt (nl stmt)*)? ws-nl

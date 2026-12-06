@@ -22,7 +22,8 @@ use strata_core::{
     audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file, AdjustmentSpec,
     BevelKind, BevelStyle, BezierKnot, BezierSubpath, BlendMode, CanvasScene, ColorOverlayStyle,
     GlowStyle, GradientOverlayStyle, Layer, LayerKind, LayerStyles, LevelsChannel, PremulRgba,
-    PsdColorBalanceSpec, PsdCurvesSpec, PsdHueSatSpec, PsdLevelsSpec, SatinStyle,
+    PsdBlackWhiteSpec, PsdChannelMixerSpec, PsdColorBalanceSpec, PsdCurvesSpec, PsdExposureSpec,
+    PsdGuide, PsdHueSatSpec, PsdLayerMeta, PsdLevelsSpec, PsdPhotoFilterSpec, SatinStyle,
     SceneLintReport, ShadowStyle, Srgb8, StrokePosition, StrokeStyle, StyleFill, StyleGradKind,
     TileSurface, VectorPathOp,
 };
@@ -33,10 +34,10 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.7 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
-canvas(w,h,bg="#0b1020",safe=48) | global_light(angle=120,alt=30) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.8 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
+canvas(w,h,bg="#0b1020",safe=48,ppi=300) | global_light(angle=120,alt=30) | guide(pos,vertical=true) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
 Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
-Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
+Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
 Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
 PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
 Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
@@ -84,7 +85,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
         "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" | "io" => Ok("PSD/PSB Multi-Channel & Layer Styles Import/Export topic (GIMP file-psd parity + full PS styles):\n- Full Layer Tree + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads all layers, `lsct` groups, `luni` UTF-16BE names, `clip_to` clipping stacks, `-2` user masks, `levl`/`curv`/`hue2`/`blnc` adjustment layers, `vmsk`/`vsms` Bezier vector masks (`vscg`/`vstk`), `SoCo`/`GdFl` fill layers, `iOpa` Fill Opacity, Image Resources `1037`/`1049`/`1042` Global Light, and BOTH legacy `lrFX` (PS5) and modern `lfx2`/`lfxs` (PS6–CC ActionDescriptor + `*Multi`) Layer Styles.\n- Single Layer / Spot Channel Extract: `open(\"design.psd\", layer=\"Group/Title\")` or `open(\"design.psd\", channel=\"Spot Gold\")` (PSD v1 & PSB v2; 1/8/16/32-bit; all 8 color modes; Raw/RLE/ZIP/ZIP-Predictor).\n- Lossless Export: `.psd` writes `luni`, `lsct`, `levl`/`curv`/`hue2`/`blnc`, `vmsk`, `iOpa`, `1037`/`1049`/`1042`, and `lfx2` Layer Styles!"),
+        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd Engine topic (v0.8):\n- Full Layer Tree + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `8BIM`/`8B64` & `MIB8` (IBM PC little-endian), `lsct` groups, `luni` UTF-16BE names, `TySh`/`tySh` + `Txt2` `EngineData` (`parse_tdta`) multi-run affine text layers, `SoLd`/`SoLE`/`plLd` + `lnkD`/`lnk2`/`lnk3`/`lnkE` embedded & external Smart Objects (PNG/JPEG/WebP/SVG/nested-PSD + 4-corner perspective warp), all adjustment layers (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`brit`/`nvrt`/`post`/`thrs`), `vmsk`/`vsms` Bezier vector masks (`vscg`/`vstk`), `SoCo`/`GdFl` fill layers, `clbl`/`knko`/`lyid`/`lclr`, `lrFX` & `lfx2` Layer Styles, and Image Resources `1005`..`2999` (Resolution, DisplayInfo `1007`/`1077`, Quick Mask `1022`, Guides `1032`, BGR/RGB Thumbnails `1033`/`1036`, ICC `1039`, Indexed `1046`/`1047`, Saved/Clipping Paths `1025`/`2000..2999`, Layer Comps `1065`)."),
         "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) topic:\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles (ideal for glassmorphism / hollow neon text).\n- `global_light(angle=120, alt=30, visible=true)` sets document-wide lighting (`1037`/`1049`/`1042`).\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(size, depth, soften, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")`, `fx_satin(...)`, plus `bake_styles()`."),
         "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
@@ -1186,10 +1187,21 @@ impl<'a> EvalEnv<'a> {
                 let h = args.req_num(1, "h")?.max(1.0) as u32;
                 let bg = args.color(2, "bg", Srgb8([15, 23, 42, 255]).to_premul_linear())?;
                 let safe = args.num(3, "safe", 40.0)? as i32;
+                let ppi = args.num(4, "ppi", 72.0)? as f32;
                 self.scene.current.width = w;
                 self.scene.current.height = h;
                 self.scene.current.bg_color = bg;
                 self.scene.current.safe_margin = safe.max(0);
+                self.scene.current.resolution_ppi = (ppi.max(1.0), ppi.max(1.0));
+                Ok(Val::Unit)
+            }
+            "guide" => {
+                let pos = args.req_num(0, "pos")? as f32;
+                let vertical = args.bool_val(1, "vertical", true)?;
+                self.scene.current.guides.push(PsdGuide {
+                    position_px: pos,
+                    vertical,
+                });
                 Ok(Val::Unit)
             }
             "global_light" => {
@@ -1567,6 +1579,85 @@ impl<'a> EvalEnv<'a> {
                             highlights: hi,
                             preserve_luminosity,
                         }),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_channel_mixer" => {
+                let monochrome = args.bool_val(0, "mono", false)?;
+                let parse_row = |opt: Option<&Val>, def: [f32; 4]| -> Result<[f32; 4], String> {
+                    if let Some(Val::Tuple(v) | Val::List(v)) = opt {
+                        let r = if !v.is_empty() { val_as_f32(&v[0])? } else { def[0] };
+                        let g = if v.len() >= 2 { val_as_f32(&v[1])? } else { def[1] };
+                        let b = if v.len() >= 3 { val_as_f32(&v[2])? } else { def[2] };
+                        let c = if v.len() >= 4 { val_as_f32(&v[3])? } else { def[3] };
+                        Ok([r, g, b, c])
+                    } else {
+                        Ok(def)
+                    }
+                };
+                let red = parse_row(
+                    args.kw_only("r"),
+                    if monochrome { [0.4, 0.4, 0.2, 0.0] } else { [1.0, 0.0, 0.0, 0.0] },
+                )?;
+                let green = parse_row(args.kw_only("g"), [0.0, 1.0, 0.0, 0.0])?;
+                let blue = parse_row(args.kw_only("b"), [0.0, 0.0, 1.0, 0.0])?;
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::ChannelMixer(PsdChannelMixerSpec {
+                            monochrome,
+                            red,
+                            green,
+                            blue,
+                        }),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_exposure" => {
+                let exposure = args.num(0, "exp", 0.0)? as f32;
+                let offset = args.num(1, "offset", 0.0)? as f32;
+                let gamma_correction = args.num(2, "gamma", 1.0)? as f32;
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::Exposure(PsdExposureSpec {
+                            exposure,
+                            offset,
+                            gamma_correction,
+                        }),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_photo_filter" => {
+                let color = args.color(0, "color", Srgb8([236, 138, 0, 255]).to_premul_linear())?;
+                let density = (args.num(1, "density", 0.25)? as f32).clamp(0.0, 1.0);
+                let preserve_luminosity = args.bool_val(2, "preserve_lum", true)?;
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::PhotoFilter(PsdPhotoFilterSpec {
+                            color,
+                            density,
+                            preserve_luminosity,
+                        }),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_black_white" => {
+                let mut spec = PsdBlackWhiteSpec::default();
+                for (i, kw) in ["reds", "yellows", "greens", "cyans", "blues", "magentas"].iter().enumerate() {
+                    if let Some(v) = args.kw_only(kw) {
+                        spec.weights[i] = val_as_f32(v)?;
+                    }
+                }
+                if let Some(tc) = args.opt_color("tint")? {
+                    spec.use_tint = true;
+                    spec.tint_color = tc;
+                }
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::BlackWhite(spec),
                     },
                     TileSurface::new(1, 1),
                 ))))
@@ -2113,6 +2204,25 @@ impl<'a> EvalEnv<'a> {
                 let m = args.str_val(0, "mode", "normal")?;
                 layer.blend_mode = BlendMode::parse(&m)?;
             }
+            "clip_group" => {
+                let as_group = args.bool_val(0, "enabled", true)?;
+                let meta = layer.psd_meta.get_or_insert_with(|| Box::new(PsdLayerMeta::default()));
+                meta.blend_clipped_as_group = as_group;
+            }
+            "knockout" => {
+                let mode = args.str_val(0, "mode", "shallow")?;
+                let meta = layer.psd_meta.get_or_insert_with(|| Box::new(PsdLayerMeta::default()));
+                meta.knockout = match mode.to_ascii_lowercase().as_str() {
+                    "none" | "0" => 0,
+                    "deep" | "2" => 2,
+                    _ => 1,
+                };
+            }
+            "color_tag" => {
+                let tag = args.req_num(0, "tag")?.clamp(0.0, 7.0) as u16;
+                let meta = layer.psd_meta.get_or_insert_with(|| Box::new(PsdLayerMeta::default()));
+                meta.color_tag = tag;
+            }
             "vmask" => {
                 let sp_arg = args
                     .get_pos_or_kw(0, "paths")
@@ -2482,6 +2592,7 @@ fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
         clip_to: None,
         vector_mask: None,
         styles: LayerStyles::default(),
+        psd_meta: None,
         telemetry: PaintTelemetry::default(),
     }
 }
@@ -2713,5 +2824,35 @@ lvl = adj_levels(black=5, gamma=1.08, white=250)
         // Ring body at (160, 70) was shifted from Red -> Green by clipped `hue2` adjustment!
         let ring_px = flat.get(160, 70).to_perceptual_srgba();
         assert!(ring_px[1] > ring_px[0] + 0.35, "Expected clipped hue2 green ring, got {ring_px:?}");
+      }
+
+    #[test]
+    fn strata_pipe_v08_channel_mixer_guides_ppi_and_clbl_roundtrip_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(240, 160, bg="#0f172a", safe=16, ppi=300)
+guide(120, vertical=true)
+guide(80, vertical=false)
+base = rect(140, 100, radius=16, fill="#ef4444") | place(50, 30) | clip_group(false) | color_tag(4)
+accent = rect(80, 100, fill="#3b82f6") | place(110, 30) | blend("screen") | clip_to(base)
+swap_rb = adj_channel_mixer(mono=false, r=(0, 0, 1, 0), g=(0, 1, 0, 0), b=(1, 0, 0, 0))
+exp_boost = adj_exposure(exp=0.15, offset=0.0, gamma=1.0)
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.8 pipe script failed");
+        assert_eq!(report.visible_layers, 4);
+        assert_eq!(scene.current.guides.len(), 2);
+        assert!((scene.current.resolution_ppi.0 - 300.0).abs() < 0.01);
+
+        let psd = strata_core::encode_psd_bytes(&scene);
+        let doc = strata_core::decode_psd_bytes(&psd, Path::new("v08_pipe.psd")).expect("decode v08_pipe.psd");
+        assert!((doc.resolution.h_res_ppi - 300.0).abs() < 0.02);
+        assert_eq!(doc.guides.len(), 2);
+        assert_eq!(doc.layers[0].psd_meta.as_ref().unwrap().color_tag, 4);
+        assert!(!doc.layers[0].psd_meta.as_ref().unwrap().blend_clipped_as_group);
+
+        let flat = doc.composite_surface();
+        // Left half of `base` (75, 80) was Red `#ef4444`, then `swap_rb` (`mixr`) swapped R<->B -> strong Blue!
+        let px_left = flat.get(75, 80).to_perceptual_srgba();
+        assert!(px_left[2] > px_left[0] + 0.45, "Expected mixr R<->B swap to turn red into blue, got {px_left:?}");
     }
 }

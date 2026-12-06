@@ -8,8 +8,9 @@
 
 use crate::color::{PremulRgba, Srgb8};
 use crate::psd_fx::{
-    decode_action_descriptor, parse_desc_blend_mode, parse_desc_color, parse_desc_grad_kind,
-    parse_desc_gradient_stops, StrokePosition, StrokeStyle, StyleFill,
+    decode_action_descriptor_endian, encode_action_descriptor, parse_desc_blend_mode,
+    parse_desc_color, parse_desc_grad_kind, parse_desc_gradient_stops, ActionDescriptor, DescValue,
+    StrokePosition, StrokeStyle, StyleFill,
 };
 use crate::tile::TileSurface;
 
@@ -148,12 +149,82 @@ impl Default for PsdColorBalanceSpec {
     }
 }
 
+/// PSD `"mixr"` Channel Mixer & Monochrome Mixer (`load_resource_ladj` lines 828–876 + `add_adjustment_layer` lines 3762–3795).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsdChannelMixerSpec {
+    pub monochrome: bool,
+    /// `[r_gain, g_gain, b_gain, const_offset]` in `-2.0..=2.0` (`pct / 100.0`).
+    pub red: [f32; 4],
+    pub green: [f32; 4],
+    pub blue: [f32; 4],
+}
+
+impl Default for PsdChannelMixerSpec {
+    fn default() -> Self {
+        Self {
+            monochrome: false,
+            red: [1.0, 0.0, 0.0, 0.0],
+            green: [0.0, 1.0, 0.0, 0.0],
+            blue: [0.0, 0.0, 1.0, 0.0],
+        }
+    }
+}
+
+/// PSD `"expA"` Exposure adjustment (`version = 1`, `exposure` in `-20..20`, `offset` in `-0.5..0.5`, `gamma` in `0.01..9.99`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsdExposureSpec {
+    pub exposure: f32,
+    pub offset: f32,
+    pub gamma_correction: f32,
+}
+
+impl Default for PsdExposureSpec {
+    fn default() -> Self {
+        Self {
+            exposure: 0.0,
+            offset: 0.0,
+            gamma_correction: 1.0,
+        }
+    }
+}
+
+/// PSD `"phfl"` Photo Filter adjustment (`color`, `density` in `0.0..=1.0`, `preserve_luminosity`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsdPhotoFilterSpec {
+    pub color: PremulRgba,
+    pub density: f32,
+    pub preserve_luminosity: bool,
+}
+
+/// PSD `"blwh"` Black & White 6-hue mixer (`Reds, Yellows, Greens, Cyans, Blues, Magentas` in `-2.0..=3.0`, optional tint).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PsdBlackWhiteSpec {
+    /// `[reds, yellows, greens, cyans, blues, magentas]`, default `[0.4, 0.6, 0.4, 0.6, 0.2, 0.8]`.
+    pub weights: [f32; 6],
+    pub use_tint: bool,
+    pub tint_color: PremulRgba,
+}
+
+impl Default for PsdBlackWhiteSpec {
+    fn default() -> Self {
+        Self {
+            weights: [0.40, 0.60, 0.40, 0.60, 0.20, 0.80],
+            use_tint: false,
+            tint_color: Srgb8([225, 211, 179, 255]).to_premul_linear(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AdjustmentSpec {
     Levels(PsdLevelsSpec),
     Curves(PsdCurvesSpec),
     HueSaturation(PsdHueSatSpec),
     ColorBalance(PsdColorBalanceSpec),
+    ChannelMixer(PsdChannelMixerSpec),
+    Exposure(PsdExposureSpec),
+    PhotoFilter(PsdPhotoFilterSpec),
+    BlackWhite(PsdBlackWhiteSpec),
     BrightnessContrast { brightness: f32, contrast: f32 },
     Invert,
     Posterize { levels: u16 },
@@ -167,6 +238,10 @@ impl AdjustmentSpec {
             Self::Curves(_) => b"curv",
             Self::HueSaturation(_) => b"hue2",
             Self::ColorBalance(_) => b"blnc",
+            Self::ChannelMixer(_) => b"mixr",
+            Self::Exposure(_) => b"expA",
+            Self::PhotoFilter(_) => b"phfl",
+            Self::BlackWhite(_) => b"blwh",
             Self::BrightnessContrast { .. } => b"brit",
             Self::Invert => b"nvrt",
             Self::Posterize { .. } => b"post",
@@ -180,6 +255,10 @@ impl AdjustmentSpec {
             Self::Curves(_) => "adj:curv",
             Self::HueSaturation(_) => "adj:hue2",
             Self::ColorBalance(_) => "adj:blnc",
+            Self::ChannelMixer(_) => "adj:mixr",
+            Self::Exposure(_) => "adj:expA",
+            Self::PhotoFilter(_) => "adj:phfl",
+            Self::BlackWhite(_) => "adj:blwh",
             Self::BrightnessContrast { .. } => "adj:brit",
             Self::Invert => "adj:nvrt",
             Self::Posterize { .. } => "adj:post",
@@ -192,41 +271,68 @@ impl AdjustmentSpec {
 // 2. Binary Parsers & Encoders for `levl`, `curv`, `hue2`/`hue `, `blnc`, ...
 // ============================================================================
 
-fn read_i16_be(buf: &[u8], off: usize) -> Result<i16, String> {
+fn read_i16_end_at(buf: &[u8], off: usize, ibm_pc: bool) -> Result<i16, String> {
     if off + 2 > buf.len() {
         return Err("Unexpected EOF reading i16 in PSD adjustment block".to_string());
     }
-    Ok(i16::from_be_bytes([buf[off], buf[off + 1]]))
+    Ok(if ibm_pc {
+        i16::from_le_bytes([buf[off], buf[off + 1]])
+    } else {
+        i16::from_be_bytes([buf[off], buf[off + 1]])
+    })
 }
 
-fn read_u16_be(buf: &[u8], off: usize) -> Result<u16, String> {
+fn read_u16_end_at(buf: &[u8], off: usize, ibm_pc: bool) -> Result<u16, String> {
     if off + 2 > buf.len() {
         return Err("Unexpected EOF reading u16 in PSD adjustment block".to_string());
     }
-    Ok(u16::from_be_bytes([buf[off], buf[off + 1]]))
+    Ok(if ibm_pc {
+        u16::from_le_bytes([buf[off], buf[off + 1]])
+    } else {
+        u16::from_be_bytes([buf[off], buf[off + 1]])
+    })
 }
 
-fn read_u32_be(buf: &[u8], off: usize) -> Result<u32, String> {
+fn read_u32_end_at(buf: &[u8], off: usize, ibm_pc: bool) -> Result<u32, String> {
     if off + 4 > buf.len() {
         return Err("Unexpected EOF reading u32 in PSD adjustment block".to_string());
     }
-    Ok(u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]))
+    Ok(if ibm_pc {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    } else {
+        u32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    })
+}
+
+fn read_f32_end_at(buf: &[u8], off: usize, ibm_pc: bool) -> Result<f32, String> {
+    if off + 4 > buf.len() {
+        return Err("Unexpected EOF reading f32 in PSD adjustment block".to_string());
+    }
+    Ok(if ibm_pc {
+        f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    } else {
+        f32::from_be_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    })
 }
 
 /// Parse `"levl"` Adjustment Layer block (`version: i16 = 2` + `4 * 10` bytes `[in_floor, in_ceil, out_floor, out_ceil, gamma_x100]`).
 pub fn parse_levl_block(buf: &[u8]) -> Result<PsdLevelsSpec, String> {
+    parse_levl_block_endian(buf, false)
+}
+
+pub fn parse_levl_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdLevelsSpec, String> {
     if buf.len() < 42 {
         return Err(format!("PSD levl block shorter than 42 bytes ({})", buf.len()));
     }
-    let _version = read_i16_be(buf, 0)?;
+    let _version = read_i16_end_at(buf, 0, ibm_pc)?;
     let mut channels = [LevelsChannel::default(); 4];
     for (i, ch) in channels.iter_mut().enumerate() {
         let base = 2 + i * 10;
-        let in_floor = read_i16_be(buf, base)?.clamp(0, 253) as f32;
-        let in_ceil = read_i16_be(buf, base + 2)?.clamp(2, 255) as f32;
-        let out_floor = read_i16_be(buf, base + 4)?.clamp(0, 255) as f32;
-        let out_ceil = read_i16_be(buf, base + 6)?.clamp(0, 255) as f32;
-        let gamma_raw = read_u16_be(buf, base + 8)?;
+        let in_floor = read_i16_end_at(buf, base, ibm_pc)?.clamp(0, 253) as f32;
+        let in_ceil = read_i16_end_at(buf, base + 2, ibm_pc)?.clamp(2, 255) as f32;
+        let out_floor = read_i16_end_at(buf, base + 4, ibm_pc)?.clamp(0, 255) as f32;
+        let out_ceil = read_i16_end_at(buf, base + 6, ibm_pc)?.clamp(0, 255) as f32;
+        let gamma_raw = read_u16_end_at(buf, base + 8, ibm_pc)?;
         let gamma = (f32::from(gamma_raw) / 100.0).clamp(0.10, 9.99);
         *ch = LevelsChannel {
             in_floor,
@@ -261,12 +367,16 @@ pub fn encode_levl_block(spec: &PsdLevelsSpec) -> Vec<u8> {
 /// Parse `"curv"` Adjustment Layer block (`tag: u8` `0`=knots / `1`=256-byte LUT, `version: u16`, `channel_bitmask: u32`).
 /// Note GIMP `psd-layer-res-load.c` line 675: each knot stores `(output_u16, input_u16)`!
 pub fn parse_curv_block(buf: &[u8]) -> Result<PsdCurvesSpec, String> {
+    parse_curv_block_endian(buf, false)
+}
+
+pub fn parse_curv_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdCurvesSpec, String> {
     if buf.len() < 7 {
         return Err(format!("PSD curv block shorter than 7 bytes ({})", buf.len()));
     }
     let tag = buf[0];
-    let _version = read_u16_be(buf, 1)?;
-    let count_bits = read_u32_be(buf, 3)?;
+    let _version = read_u16_end_at(buf, 1, ibm_pc)?;
+    let count_bits = read_u32_end_at(buf, 3, ibm_pc)?;
     let mut pos = 7_usize;
     let mut spec = PsdCurvesSpec::default();
 
@@ -293,15 +403,15 @@ pub fn parse_curv_block(buf: &[u8]) -> Result<PsdCurvesSpec, String> {
             if pos + 2 > buf.len() {
                 break;
             }
-            let pt_count = read_u16_be(buf, pos)? as usize;
+            let pt_count = read_u16_end_at(buf, pos, ibm_pc)? as usize;
             pos += 2;
             if pt_count > 256 || pos + pt_count * 4 > buf.len() {
                 return Err(format!("Corrupt PSD curv point count {pt_count}"));
             }
             let mut pts = Vec::with_capacity(pt_count);
             for _ in 0..pt_count {
-                let out_v = f32::from(read_u16_be(buf, pos)?).clamp(0.0, 255.0);
-                let in_v = f32::from(read_u16_be(buf, pos + 2)?).clamp(0.0, 255.0);
+                let out_v = f32::from(read_u16_end_at(buf, pos, ibm_pc)?).clamp(0.0, 255.0);
+                let in_v = f32::from(read_u16_end_at(buf, pos + 2, ibm_pc)?).clamp(0.0, 255.0);
                 pos += 4;
                 pts.push((in_v, out_v));
             }
@@ -356,16 +466,20 @@ pub fn encode_curv_block(spec: &PsdCurvesSpec) -> Vec<u8> {
 
 /// Parse `"blnc"` Color Balance Adjustment Layer block (`20` bytes: `9 * i16` in `-100..=100` + `u16 preserve_luminosity`).
 pub fn parse_blnc_block(buf: &[u8]) -> Result<PsdColorBalanceSpec, String> {
+    parse_blnc_block_endian(buf, false)
+}
+
+pub fn parse_blnc_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdColorBalanceSpec, String> {
     if buf.len() < 20 {
         return Err(format!("PSD blnc block shorter than 20 bytes ({})", buf.len()));
     }
     let rd = |idx: usize| -> Result<f32, String> {
-        Ok((f32::from(read_i16_be(buf, idx * 2)?) / 100.0).clamp(-1.0, 1.0))
+        Ok((f32::from(read_i16_end_at(buf, idx * 2, ibm_pc)?) / 100.0).clamp(-1.0, 1.0))
     };
     let shadows = [rd(0)?, rd(1)?, rd(2)?];
     let midtones = [rd(3)?, rd(4)?, rd(5)?];
     let highlights = [rd(6)?, rd(7)?, rd(8)?];
-    let preserve_luminosity = read_u16_be(buf, 18)? != 0;
+    let preserve_luminosity = read_u16_end_at(buf, 18, ibm_pc)? != 0;
     Ok(PsdColorBalanceSpec {
         shadows,
         midtones,
@@ -388,14 +502,22 @@ pub fn encode_blnc_block(spec: &PsdColorBalanceSpec) -> Vec<u8> {
 
 /// Parse `"hue2"` (PS5+, 100 bytes) or `"hue "` (PS4) Hue/Saturation Adjustment Layer block.
 pub fn parse_hue_block(buf: &[u8], is_hue2: bool) -> Result<PsdHueSatSpec, String> {
+    parse_hue_block_endian(buf, is_hue2, false)
+}
+
+pub fn parse_hue_block_endian(
+    buf: &[u8],
+    is_hue2: bool,
+    ibm_pc: bool,
+) -> Result<PsdHueSatSpec, String> {
     if buf.len() < 16 {
         return Err(format!("PSD hue/hue2 block too short ({})", buf.len()));
     }
-    let _version = read_i16_be(buf, 0)?;
+    let _version = read_i16_end_at(buf, 0, ibm_pc)?;
     let is_colorize = buf[2] != 0;
-    let c_h_raw = f32::from(read_i16_be(buf, 4)?);
-    let c_s_raw = f32::from(read_i16_be(buf, 6)?);
-    let c_l_raw = f32::from(read_i16_be(buf, 8)?);
+    let c_h_raw = f32::from(read_i16_end_at(buf, 4, ibm_pc)?);
+    let c_s_raw = f32::from(read_i16_end_at(buf, 6, ibm_pc)?);
+    let c_l_raw = f32::from(read_i16_end_at(buf, 8, ibm_pc)?);
 
     let colorize = if is_hue2 {
         // In PS5+ `hue2`, Colorize Hue is `0..360` (or signed `-180..180`), Sat is `0..100`, Lightness is `-100..100`
@@ -415,9 +537,9 @@ pub fn parse_hue_block(buf: &[u8], is_hue2: bool) -> Result<PsdHueSatSpec, Strin
     };
 
     let master = [
-        f32::from(read_i16_be(buf, 10)?).clamp(-180.0, 180.0),
-        (f32::from(read_i16_be(buf, 12)?) / 100.0).clamp(-1.0, 1.0),
-        (f32::from(read_i16_be(buf, 14)?) / 100.0).clamp(-1.0, 1.0),
+        f32::from(read_i16_end_at(buf, 10, ibm_pc)?).clamp(-180.0, 180.0),
+        (f32::from(read_i16_end_at(buf, 12, ibm_pc)?) / 100.0).clamp(-1.0, 1.0),
+        (f32::from(read_i16_end_at(buf, 14, ibm_pc)?) / 100.0).clamp(-1.0, 1.0),
     ];
 
     let mut ranges = [[0.0_f32; 3]; 6];
@@ -425,18 +547,17 @@ pub fn parse_hue_block(buf: &[u8], is_hue2: bool) -> Result<PsdHueSatSpec, Strin
     if buf.len() >= 100 {
         for r in 0..6 {
             let base = 16 + r * 14;
-            let a0 = f32::from(read_i16_be(buf, base)?).rem_euclid(360.0);
-            let a1 = f32::from(read_i16_be(buf, base + 2)?).rem_euclid(360.0);
-            let a2 = f32::from(read_i16_be(buf, base + 4)?).rem_euclid(360.0);
-            let a3 = f32::from(read_i16_be(buf, base + 6)?).rem_euclid(360.0);
-            // Keep custom ramps if non-zero
+            let a0 = f32::from(read_i16_end_at(buf, base, ibm_pc)?).rem_euclid(360.0);
+            let a1 = f32::from(read_i16_end_at(buf, base + 2, ibm_pc)?).rem_euclid(360.0);
+            let a2 = f32::from(read_i16_end_at(buf, base + 4, ibm_pc)?).rem_euclid(360.0);
+            let a3 = f32::from(read_i16_end_at(buf, base + 6, ibm_pc)?).rem_euclid(360.0);
             if a0 != 0.0 || a1 != 0.0 || a2 != 0.0 || a3 != 0.0 {
                 ramps[r] = [a0, a1, a2, a3];
             }
             ranges[r] = [
-                f32::from(read_i16_be(buf, base + 8)?).clamp(-180.0, 180.0),
-                (f32::from(read_i16_be(buf, base + 10)?) / 100.0).clamp(-1.0, 1.0),
-                (f32::from(read_i16_be(buf, base + 12)?) / 100.0).clamp(-1.0, 1.0),
+                f32::from(read_i16_end_at(buf, base + 8, ibm_pc)?).clamp(-180.0, 180.0),
+                (f32::from(read_i16_end_at(buf, base + 10, ibm_pc)?) / 100.0).clamp(-1.0, 1.0),
+                (f32::from(read_i16_end_at(buf, base + 12, ibm_pc)?) / 100.0).clamp(-1.0, 1.0),
             ];
         }
     }
@@ -478,12 +599,182 @@ pub fn encode_hue2_block(spec: &PsdHueSatSpec) -> Vec<u8> {
     out
 }
 
+/// Parse `"mixr"` Channel Mixer / Monochrome Mixer (`44` bytes: `version: i16 = 1`, `is_mono: u16`, `4 * 5 * i16`).
+/// Exact GIMP parity (`psd-layer-res-load.c` lines 828–876 + `psd-load.c` lines 3762–3795).
+pub fn parse_mixr_block(buf: &[u8]) -> Result<PsdChannelMixerSpec, String> {
+    parse_mixr_block_endian(buf, false)
+}
+
+pub fn parse_mixr_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdChannelMixerSpec, String> {
+    if buf.len() < 44 {
+        return Err(format!("PSD mixr block shorter than 44 bytes ({})", buf.len()));
+    }
+    let _version = read_i16_end_at(buf, 0, ibm_pc)?;
+    let monochrome = read_u16_end_at(buf, 2, ibm_pc)? != 0;
+    let read_row = |row_idx: usize| -> Result<[f32; 4], String> {
+        let base = 4 + row_idx * 10;
+        let r = (f32::from(read_i16_end_at(buf, base, ibm_pc)?) / 100.0).clamp(-2.0, 2.0);
+        let g = (f32::from(read_i16_end_at(buf, base + 2, ibm_pc)?) / 100.0).clamp(-2.0, 2.0);
+        let b = (f32::from(read_i16_end_at(buf, base + 4, ibm_pc)?) / 100.0).clamp(-2.0, 2.0);
+        let c = (f32::from(read_i16_end_at(buf, base + 8, ibm_pc)?) / 100.0).clamp(-2.0, 2.0);
+        Ok([r, g, b, c])
+    };
+    Ok(PsdChannelMixerSpec {
+        monochrome,
+        red: read_row(0)?,
+        green: read_row(1)?,
+        blue: read_row(2)?,
+    })
+}
+
+pub fn encode_mixr_block(spec: &PsdChannelMixerSpec) -> Vec<u8> {
+    let mut out = Vec::with_capacity(44);
+    out.extend_from_slice(&1_i16.to_be_bytes());
+    out.extend_from_slice(&u16::from(spec.monochrome).to_be_bytes());
+    for row in [spec.red, spec.green, spec.blue, [0.0; 4]] {
+        out.extend_from_slice(&((row[0].clamp(-2.0, 2.0) * 100.0).round() as i16).to_be_bytes());
+        out.extend_from_slice(&((row[1].clamp(-2.0, 2.0) * 100.0).round() as i16).to_be_bytes());
+        out.extend_from_slice(&((row[2].clamp(-2.0, 2.0) * 100.0).round() as i16).to_be_bytes());
+        out.extend_from_slice(&0_i16.to_be_bytes());
+        out.extend_from_slice(&((row[3].clamp(-2.0, 2.0) * 100.0).round() as i16).to_be_bytes());
+    }
+    out
+}
+
+/// Parse `"expA"` Exposure adjustment (`14` bytes: `version: u16 = 1`, `exposure: f32`, `offset: f32`, `gamma: f32`).
+pub fn parse_expa_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdExposureSpec, String> {
+    if buf.len() < 14 {
+        return Err("PSD expA block < 14 bytes".to_string());
+    }
+    let _ver = read_u16_end_at(buf, 0, ibm_pc)?;
+    let exposure = read_f32_end_at(buf, 2, ibm_pc)?.clamp(-20.0, 20.0);
+    let offset = read_f32_end_at(buf, 6, ibm_pc)?.clamp(-0.5, 0.5);
+    let gamma_correction = read_f32_end_at(buf, 10, ibm_pc)?.clamp(0.01, 9.99);
+    Ok(PsdExposureSpec {
+        exposure,
+        offset,
+        gamma_correction,
+    })
+}
+
+pub fn encode_expa_block(spec: &PsdExposureSpec) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16);
+    out.extend_from_slice(&1_u16.to_be_bytes());
+    out.extend_from_slice(&spec.exposure.to_be_bytes());
+    out.extend_from_slice(&spec.offset.to_be_bytes());
+    out.extend_from_slice(&spec.gamma_correction.to_be_bytes());
+    out.extend_from_slice(&0_u16.to_be_bytes());
+    out
+}
+
+/// Parse `"phfl"` Photo Filter (`version == 3`: 10-byte color + `i32 density` + `u8 preserve_lum`, or `version == 2` XYZ).
+pub fn parse_phfl_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdPhotoFilterSpec, String> {
+    if buf.len() < 12 {
+        return Err("PSD phfl block < 12 bytes".to_string());
+    }
+    let ver = read_u16_end_at(buf, 0, ibm_pc)?;
+    if ver == 3 && buf.len() >= 17 {
+        let cspace = read_u16_end_at(buf, 2, ibm_pc)?;
+        let c0 = read_u16_end_at(buf, 4, ibm_pc)?;
+        let c1 = read_u16_end_at(buf, 6, ibm_pc)?;
+        let c2 = read_u16_end_at(buf, 8, ibm_pc)?;
+        let c3 = read_u16_end_at(buf, 10, ibm_pc)?;
+        let col = crate::psd_fx::parse_legacy_psd_color(&[cspace, c0, c1, c2, c3]);
+        let density_pct = read_u32_end_at(buf, 12, ibm_pc)? as f32;
+        let preserve_luminosity = buf[16] != 0;
+        Ok(PsdPhotoFilterSpec {
+            color: col,
+            density: (density_pct / 100.0).clamp(0.0, 1.0),
+            preserve_luminosity,
+        })
+    } else if buf.len() >= 19 {
+        // `ver == 2`: `3 * i32` XYZ fixed-point -> warm amber fallback or approximate XYZ->sRGB
+        let x = (read_u32_end_at(buf, 2, ibm_pc)? as i32 as f32) / 65536.0;
+        let y = (read_u32_end_at(buf, 6, ibm_pc)? as i32 as f32) / 65536.0;
+        let z = (read_u32_end_at(buf, 10, ibm_pc)? as i32 as f32) / 65536.0;
+        let rl = (3.2406 * x - 1.5372 * y - 0.4986 * z).clamp(0.0, 1.0);
+        let gl = (-0.9689 * x + 1.8758 * y + 0.0415 * z).clamp(0.0, 1.0);
+        let bl = (0.0557 * x - 0.2040 * y + 1.0570 * z).clamp(0.0, 1.0);
+        let density_pct = read_u32_end_at(buf, 14, ibm_pc)? as f32;
+        let preserve_luminosity = buf[18] != 0;
+        Ok(PsdPhotoFilterSpec {
+            color: PremulRgba::from_straight_linear(rl, gl, bl, 1.0),
+            density: (density_pct / 100.0).clamp(0.0, 1.0),
+            preserve_luminosity,
+        })
+    } else {
+        Err("Unsupported phfl layout".to_string())
+    }
+}
+
+/// Parse `"blwh"` Black & White (`u32 desc_version = 16` + `ActionDescriptor`).
+pub fn parse_blwh_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdBlackWhiteSpec, String> {
+    if buf.len() < 8 {
+        return Err("PSD blwh block < 8 bytes".to_string());
+    }
+    let (d, _) = decode_action_descriptor_endian(&buf[4..], ibm_pc)?;
+    let weights = [
+        (d.get_f64("Rd  ", 40.0) as f32 / 100.0).clamp(-2.0, 3.0),
+        (d.get_f64("Yllw", 60.0) as f32 / 100.0).clamp(-2.0, 3.0),
+        (d.get_f64("Grn ", 40.0) as f32 / 100.0).clamp(-2.0, 3.0),
+        (d.get_f64("Cyn ", 60.0) as f32 / 100.0).clamp(-2.0, 3.0),
+        (d.get_f64("Bl  ", 20.0) as f32 / 100.0).clamp(-2.0, 3.0),
+        (d.get_f64("Mgnt", 80.0) as f32 / 100.0).clamp(-2.0, 3.0),
+    ];
+    let use_tint = d.get_bool("useTint", false);
+    let tint_color = d
+        .get_objc("tintColor")
+        .map(parse_desc_color)
+        .unwrap_or_else(|| Srgb8([225, 211, 179, 255]).to_premul_linear());
+    Ok(PsdBlackWhiteSpec {
+        weights,
+        use_tint,
+        tint_color,
+    })
+}
+
 pub fn encode_adjustment_block(spec: &AdjustmentSpec) -> (&'static [u8; 4], Vec<u8>) {
     match spec {
         AdjustmentSpec::Levels(s) => (b"levl", encode_levl_block(s)),
         AdjustmentSpec::Curves(s) => (b"curv", encode_curv_block(s)),
         AdjustmentSpec::HueSaturation(s) => (b"hue2", encode_hue2_block(s)),
         AdjustmentSpec::ColorBalance(s) => (b"blnc", encode_blnc_block(s)),
+        AdjustmentSpec::ChannelMixer(s) => (b"mixr", encode_mixr_block(s)),
+        AdjustmentSpec::Exposure(s) => (b"expA", encode_expa_block(s)),
+        AdjustmentSpec::PhotoFilter(s) => {
+            let srgb = s.color.to_srgb8_dithered(0, 0).0;
+            let mut b = Vec::with_capacity(20);
+            b.extend_from_slice(&3_u16.to_be_bytes());
+            b.extend_from_slice(&0_u16.to_be_bytes()); // RGB space
+            b.extend_from_slice(&(u16::from(srgb[0]) * 257).to_be_bytes());
+            b.extend_from_slice(&(u16::from(srgb[1]) * 257).to_be_bytes());
+            b.extend_from_slice(&(u16::from(srgb[2]) * 257).to_be_bytes());
+            b.extend_from_slice(&0_u16.to_be_bytes());
+            b.extend_from_slice(&((s.density.clamp(0.0, 1.0) * 100.0).round() as u32).to_be_bytes());
+            b.push(u8::from(s.preserve_luminosity));
+            b.push(0);
+            b.push(0);
+            b.push(0);
+            (b"phfl", b)
+        }
+        AdjustmentSpec::BlackWhite(s) => {
+            let mut b = Vec::new();
+            b.extend_from_slice(&16_u32.to_be_bytes());
+            let mut d = ActionDescriptor::new("BanW");
+            for (k, w) in [
+                ("Rd  ", s.weights[0]),
+                ("Yllw", s.weights[1]),
+                ("Grn ", s.weights[2]),
+                ("Cyn ", s.weights[3]),
+                ("Bl  ", s.weights[4]),
+                ("Mgnt", s.weights[5]),
+            ] {
+                d.push(k, DescValue::Long((w * 100.0).round() as i32));
+            }
+            d.push("useTint", DescValue::Bool(s.use_tint));
+            b.extend_from_slice(&encode_action_descriptor(&d));
+            (b"blwh", b)
+        }
         AdjustmentSpec::BrightnessContrast { brightness, contrast } => {
             let mut b = Vec::with_capacity(10);
             b.extend_from_slice(&1_i16.to_be_bytes());
@@ -722,6 +1013,10 @@ enum CompiledAdjustment<'a> {
     },
     HueSat(&'a PsdHueSatSpec),
     ColorBalance(&'a PsdColorBalanceSpec),
+    ChannelMixer(&'a PsdChannelMixerSpec),
+    Exposure(&'a PsdExposureSpec),
+    PhotoFilter(&'a PsdPhotoFilterSpec),
+    BlackWhite(&'a PsdBlackWhiteSpec),
     BrightnessContrast { brightness: f32, contrast: f32 },
     Invert,
     Posterize { step: f32 },
@@ -740,6 +1035,10 @@ impl<'a> CompiledAdjustment<'a> {
             },
             AdjustmentSpec::HueSaturation(s) => Self::HueSat(s),
             AdjustmentSpec::ColorBalance(s) => Self::ColorBalance(s),
+            AdjustmentSpec::ChannelMixer(s) => Self::ChannelMixer(s),
+            AdjustmentSpec::Exposure(s) => Self::Exposure(s),
+            AdjustmentSpec::PhotoFilter(s) => Self::PhotoFilter(s),
+            AdjustmentSpec::BlackWhite(s) => Self::BlackWhite(s),
             AdjustmentSpec::BrightnessContrast { brightness, contrast } => Self::BrightnessContrast {
                 brightness: *brightness,
                 contrast: *contrast,
@@ -835,6 +1134,71 @@ impl<'a> CompiledAdjustment<'a> {
                 }
             }
             Self::ColorBalance(spec) => eval_color_balance_srgb(sr, sg, sb, spec),
+            Self::ChannelMixer(spec) => {
+                if spec.monochrome {
+                    let g = (sr * spec.red[0] + sg * spec.red[1] + sb * spec.red[2] + spec.red[3])
+                        .clamp(0.0, 1.0);
+                    [g, g, g]
+                } else {
+                    [
+                        (sr * spec.red[0] + sg * spec.red[1] + sb * spec.red[2] + spec.red[3])
+                            .clamp(0.0, 1.0),
+                        (sr * spec.green[0]
+                            + sg * spec.green[1]
+                            + sb * spec.green[2]
+                            + spec.green[3])
+                            .clamp(0.0, 1.0),
+                        (sr * spec.blue[0] + sg * spec.blue[1] + sb * spec.blue[2] + spec.blue[3])
+                            .clamp(0.0, 1.0),
+                    ]
+                }
+            }
+            Self::Exposure(spec) => {
+                let gain = 2.0_f32.powf(spec.exposure);
+                let inv_g = 1.0 / spec.gamma_correction.clamp(0.01, 9.99);
+                let map_e = |c: f32| -> f32 {
+                    let lin = (c * gain + spec.offset).max(0.0);
+                    lin.powf(inv_g).clamp(0.0, 1.0)
+                };
+                [map_e(sr), map_e(sg), map_e(sb)]
+            }
+            Self::PhotoFilter(spec) => {
+                let [fr, fg, fb, _] = spec.color.to_perceptual_srgba();
+                let d = spec.density.clamp(0.0, 1.0);
+                let mr = sr * (1.0 - d + d * fr);
+                let mg = sg * (1.0 - d + d * fg);
+                let mb = sb * (1.0 - d + d * fb);
+                if spec.preserve_luminosity {
+                    let orig_l = srgb_to_hsl(sr, sg, sb)[2];
+                    let new_hsl = srgb_to_hsl(mr, mg, mb);
+                    hsl_to_srgb(new_hsl[0], new_hsl[1], orig_l)
+                } else {
+                    [mr.clamp(0.0, 1.0), mg.clamp(0.0, 1.0), mb.clamp(0.0, 1.0)]
+                }
+            }
+            Self::BlackWhite(spec) => {
+                let hsl = srgb_to_hsl(sr, sg, sb);
+                let max_c = sr.max(sg).max(sb);
+                let min_c = sr.min(sg).min(sb);
+                let chroma = max_c - min_c;
+                let mut gray = min_c;
+                if chroma > 1e-6 {
+                    let h_deg = hsl[0] * 360.0;
+                    let sector = (h_deg / 60.0).floor() as usize % 6;
+                    let frac = (h_deg / 60.0) - (h_deg / 60.0).floor();
+                    let w0 = spec.weights[sector];
+                    let w1 = spec.weights[(sector + 1) % 6];
+                    let w = w0 + (w1 - w0) * frac;
+                    gray = (min_c + chroma * w).clamp(0.0, 1.0);
+                }
+                if spec.use_tint {
+                    let [tr, tg, tb, _] = spec.tint_color.to_perceptual_srgba();
+                    let thsl = srgb_to_hsl(tr, tg, tb);
+                    hsl_to_srgb(thsl[0], thsl[1], gray)
+                } else {
+                    [gray, gray, gray]
+                }
+            }
             Self::BrightnessContrast { brightness, contrast } => {
                 let apply_bc = |v: f32| -> f32 {
                     let b = if *brightness < 0.0 {
@@ -966,6 +1330,8 @@ pub struct BezierSubpath {
     pub knots: Vec<BezierKnot>,
 }
 
+pub type PsdBezierSubpath = BezierSubpath;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PsdVectorMask {
     pub invert: bool,
@@ -996,48 +1362,31 @@ fn f64_to_fixed_8_24(v: f64) -> i32 {
     (v.clamp(-127.0, 127.0) * FIXED_24_SCALE).round() as i32
 }
 
-/// Parse `"vmsk"` or `"vsms"` Bezier Vector Mask block (`version: u32 = 3`, `flags: u32`, `N * 26`-byte path records).
-/// Remember GIMP `get_layer_path` (`psd-load.c` lines 4885–4908): each knot stores `(Y, X)` in signed `8.24` fixed-point!
-pub fn parse_vmsk_block(buf: &[u8]) -> Result<PsdVectorMask, String> {
-    if buf.len() < 8 {
-        return Err("vmsk/vsms block shorter than 8-byte header".to_string());
-    }
-    let _version = read_u32_be(buf, 0)?;
-    let flags = read_u32_be(buf, 4)?;
-    let mut vmask = PsdVectorMask {
-        invert: (flags & 1) != 0,
-        not_linked: (flags & 2) != 0,
-        disabled: (flags & 4) != 0,
-        initial_fill_all: false,
-        even_odd: false,
-        subpaths: Vec::new(),
-    };
-
-    let data = &buf[8..];
+/// Parse raw 26-byte Photoshop path records (`1025` Working Path, `2000..=2998` Saved Paths, or tail of `vmsk`/`vsms`).
+/// Returns `(subpaths, even_odd_fill_rule)`.
+pub fn parse_raw_path_records_endian(
+    data: &[u8],
+    ibm_pc: bool,
+) -> Result<(Vec<BezierSubpath>, bool), String> {
+    let mut even_odd = false;
+    let mut subpaths = Vec::new();
     let total_recs = data.len() / 26;
     let mut r_idx = 0_usize;
 
     while r_idx < total_recs {
         let rec = &data[r_idx * 26..(r_idx + 1) * 26];
-        let selector = u16::from_be_bytes([rec[0], rec[1]]);
+        let selector = read_u16_end_at(rec, 0, ibm_pc)?;
         r_idx += 1;
 
         match selector {
             6 => {
-                // `PSD_PATH_FILL_RULE`
-                let rule = u16::from_be_bytes([rec[2], rec[3]]);
-                vmask.even_odd = rule != 0;
-            }
-            8 => {
-                // `PSD_PATH_FILL_INIT` (`1` = start filled with 1.0, `0` = start empty 0.0)
-                let init = u16::from_be_bytes([rec[2], rec[3]]);
-                vmask.initial_fill_all = init != 0;
+                let rule = read_u16_end_at(rec, 2, ibm_pc)?;
+                even_odd = rule != 0;
             }
             0 | 3 => {
-                // `PSD_PATH_CL_LEN` (0) or `PSD_PATH_OP_LEN` (3)
                 let closed = selector == 0;
-                let num_knots = u16::from_be_bytes([rec[2], rec[3]]) as usize;
-                let op_raw = i16::from_be_bytes([rec[4], rec[5]]);
+                let num_knots = read_u16_end_at(rec, 2, ibm_pc)? as usize;
+                let op_raw = read_i16_end_at(rec, 4, ibm_pc)?;
                 let op = VectorPathOp::from_i16(op_raw);
                 let avail = total_recs.saturating_sub(r_idx);
                 let take_knots = num_knots.min(avail);
@@ -1046,16 +1395,29 @@ pub fn parse_vmsk_block(buf: &[u8]) -> Result<PsdVectorMask, String> {
                 for _ in 0..take_knots {
                     let krec = &data[r_idx * 26..(r_idx + 1) * 26];
                     r_idx += 1;
-                    let ksel = u16::from_be_bytes([krec[0], krec[1]]);
+                    let ksel = read_u16_end_at(krec, 0, ibm_pc)?;
                     if matches!(ksel, 1 | 2 | 4 | 5) {
                         let linked = ksel == 1 || ksel == 4;
                         let mut coords = [0.0_f64; 6];
                         for (c_i, slot) in coords.iter_mut().enumerate() {
                             let off = 2 + c_i * 4;
-                            let raw_i32 = i32::from_be_bytes([krec[off], krec[off + 1], krec[off + 2], krec[off + 3]]);
+                            let raw_i32 = if ibm_pc {
+                                i32::from_le_bytes([
+                                    krec[off],
+                                    krec[off + 1],
+                                    krec[off + 2],
+                                    krec[off + 3],
+                                ])
+                            } else {
+                                i32::from_be_bytes([
+                                    krec[off],
+                                    krec[off + 1],
+                                    krec[off + 2],
+                                    krec[off + 3],
+                                ])
+                            };
                             *slot = (raw_i32 as f64) / FIXED_24_SCALE;
                         }
-                        // PSD stores `(Y, X)` order: `[in_y, in_x, anchor_y, anchor_x, out_y, out_x]`!
                         knots.push(BezierKnot {
                             in_ctrl: (coords[1], coords[0]),
                             anchor: (coords[3], coords[2]),
@@ -1064,16 +1426,57 @@ pub fn parse_vmsk_block(buf: &[u8]) -> Result<PsdVectorMask, String> {
                         });
                     }
                 }
-
                 if !knots.is_empty() {
-                    vmask.subpaths.push(BezierSubpath { closed, op, knots });
+                    subpaths.push(BezierSubpath { closed, op, knots });
                 }
             }
             _ => {}
         }
     }
+    Ok((subpaths, even_odd))
+}
 
-    Ok(vmask)
+/// Encode raw 26-byte Photoshop path records (`selector 6` + subpaths/knots) for Image Resources `1025` / `2000..=2998`.
+pub fn encode_raw_path_records(subpaths: &[BezierSubpath]) -> Vec<u8> {
+    let dummy = PsdVectorMask {
+        subpaths: subpaths.to_vec(),
+        ..Default::default()
+    };
+    let vmsk = encode_vmsk_block(&dummy);
+    let recs_bytes = (2 + subpaths.len() + subpaths.iter().map(|s| s.knots.len()).sum::<usize>()) * 26;
+    vmsk[8..8 + recs_bytes.min(vmsk.len().saturating_sub(8))].to_vec()
+}
+
+/// Parse `"vmsk"` or `"vsms"` Bezier Vector Mask block (`version: u32 = 3`, `flags: u32`, `N * 26`-byte path records).
+pub fn parse_vmsk_block(buf: &[u8]) -> Result<PsdVectorMask, String> {
+    parse_vmsk_block_endian(buf, false)
+}
+
+pub fn parse_vmsk_block_endian(buf: &[u8], ibm_pc: bool) -> Result<PsdVectorMask, String> {
+    if buf.len() < 8 {
+        return Err("vmsk/vsms block shorter than 8-byte header".to_string());
+    }
+    let _version = read_u32_end_at(buf, 0, ibm_pc)?;
+    let flags = read_u32_end_at(buf, 4, ibm_pc)?;
+    let data = &buf[8..];
+    let (subpaths, even_odd) = parse_raw_path_records_endian(data, ibm_pc)?;
+    let mut initial_fill_all = false;
+    let total_recs = data.len() / 26;
+    for r_idx in 0..total_recs {
+        let rec = &data[r_idx * 26..(r_idx + 1) * 26];
+        if read_u16_end_at(rec, 0, ibm_pc)? == 8 {
+            initial_fill_all = read_u16_end_at(rec, 2, ibm_pc)? != 0;
+            break;
+        }
+    }
+    Ok(PsdVectorMask {
+        invert: (flags & 1) != 0,
+        not_linked: (flags & 2) != 0,
+        disabled: (flags & 4) != 0,
+        initial_fill_all,
+        even_odd,
+        subpaths,
+    })
 }
 
 /// Encode `PsdVectorMask` back into canonical Photoshop `"vmsk"` binary bytes (`version = 3`, `flags`, `26`-byte path records).
@@ -1150,12 +1553,20 @@ pub fn encode_vmsk_block(vmask: &PsdVectorMask) -> Vec<u8> {
 
 /// Parse `"vscg"` Vector Stroke Content Data block (`4-char key` `"SoCo"`/`"GdFl"` + `u32 version` + `ActionDescriptor`).
 pub fn parse_vscg_block(buf: &[u8]) -> Result<StyleFill, String> {
+    parse_vscg_block_endian(buf, false)
+}
+
+pub fn parse_vscg_block_endian(buf: &[u8], ibm_pc: bool) -> Result<StyleFill, String> {
     if buf.len() < 8 {
         return Err("vscg block < 8 bytes".to_string());
     }
-    let key = &buf[0..4];
-    let (desc, _) = decode_action_descriptor(&buf[8..])?;
-    if key == b"GdFl" {
+    let key = if ibm_pc {
+        [buf[3], buf[2], buf[1], buf[0]]
+    } else {
+        [buf[0], buf[1], buf[2], buf[3]]
+    };
+    let (desc, _) = decode_action_descriptor_endian(&buf[8..], ibm_pc)?;
+    if &key == b"GdFl" {
         let stops = desc
             .get_objc("Grad")
             .map(parse_desc_gradient_stops)
@@ -1190,10 +1601,17 @@ pub struct PsdVectorStrokeSettings {
 
 /// Parse `"vstk"` Vector Stroke Data block (`u32 version = 16` + `ActionDescriptor`).
 pub fn parse_vstk_block(buf: &[u8]) -> Result<PsdVectorStrokeSettings, String> {
+    parse_vstk_block_endian(buf, false)
+}
+
+pub fn parse_vstk_block_endian(
+    buf: &[u8],
+    ibm_pc: bool,
+) -> Result<PsdVectorStrokeSettings, String> {
     if buf.len() < 4 {
         return Err("vstk block < 4 bytes".to_string());
     }
-    let (d, _) = decode_action_descriptor(&buf[4..])?;
+    let (d, _) = decode_action_descriptor_endian(&buf[4..], ibm_pc)?;
     let fill_enabled = d.get_bool("fillEnabled", true);
     let stroke_enabled = d.get_bool("strokeEnabled", false);
     let size = (d.get_f64("strokeStyleLineWidth", 0.0) as f32).max(0.0);

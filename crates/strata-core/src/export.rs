@@ -2,8 +2,9 @@
 //! `lsct` groups, `iOpa` Fill Opacity, Image Resources `1037`/`1042`/`1049`, and `lfx2` ActionDescriptor Layer Styles),
 //! GIMP `.gbr`, and `.svg`.
 
-use crate::psd_adj_vec::{encode_adjustment_block, encode_vmsk_block};
+use crate::psd_adj_vec::{encode_adjustment_block, encode_raw_path_records, encode_vmsk_block};
 use crate::psd_fx::encode_lfx2_payload;
+use crate::psd_smart_text::{encode_sold_block, encode_tysh_block};
 use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::shapes::encode_gbr_v2_bytes;
 use crate::tile::TileSurface;
@@ -272,17 +273,75 @@ fn append_iopa_and_lfx2_blocks(extra: &mut Vec<u8>, layer: &Layer) {
         extra.extend_from_slice(&(payload.len() as u32).to_be_bytes());
         extra.extend_from_slice(&payload);
     }
+    if let Some(ref meta) = layer.psd_meta {
+        if let Some(lyid) = meta.layer_id {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"lyid");
+            extra.extend_from_slice(&4_u32.to_be_bytes());
+            extra.extend_from_slice(&lyid.to_be_bytes());
+        }
+        if meta.color_tag != 0 {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"lclr");
+            extra.extend_from_slice(&8_u32.to_be_bytes());
+            extra.extend_from_slice(&meta.color_tag.to_be_bytes());
+            extra.extend_from_slice(&[0_u8; 6]);
+        }
+        if !meta.blend_clipped_as_group {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"clbl");
+            extra.extend_from_slice(&4_u32.to_be_bytes());
+            extra.extend_from_slice(&[0_u8, 0, 0, 0]);
+        }
+        if meta.knockout != 0 {
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"knko");
+            extra.extend_from_slice(&4_u32.to_be_bytes());
+            extra.extend_from_slice(&[meta.knockout, 0, 0, 0]);
+        }
+        if let Some(ref ti) = meta.text_info {
+            let mut tp = encode_tysh_block(ti);
+            if tp.len() % 4 != 0 {
+                let pad = 4 - (tp.len() % 4);
+                tp.resize(tp.len() + pad, 0);
+            }
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"TySh");
+            extra.extend_from_slice(&(tp.len() as u32).to_be_bytes());
+            extra.extend_from_slice(&tp);
+        }
+        if let Some(ref so) = meta.smart_object {
+            let mut sp = encode_sold_block(so);
+            if sp.len() % 4 != 0 {
+                let pad = 4 - (sp.len() % 4);
+                sp.resize(sp.len() + pad, 0);
+            }
+            extra.extend_from_slice(b"8BIM");
+            extra.extend_from_slice(b"SoLd");
+            extra.extend_from_slice(&(sp.len() as u32).to_be_bytes());
+            extra.extend_from_slice(&sp);
+        }
+    }
 }
 
-fn append_image_resource_block(buf: &mut Vec<u8>, res_id: u16, data: &[u8]) {
+fn append_image_resource_block_named(buf: &mut Vec<u8>, res_id: u16, name: &str, data: &[u8]) {
     buf.extend_from_slice(b"8BIM");
     buf.extend_from_slice(&res_id.to_be_bytes());
-    buf.extend_from_slice(&[0, 0]); // empty 2-byte padded Pascal name
+    let nb: Vec<u8> = name.bytes().take(255).collect();
+    buf.push(nb.len() as u8);
+    buf.extend_from_slice(&nb);
+    if (1 + nb.len()) % 2 != 0 {
+        buf.push(0);
+    }
     buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
     buf.extend_from_slice(data);
     if data.len() % 2 != 0 {
         buf.push(0);
     }
+}
+
+fn append_image_resource_block(buf: &mut Vec<u8>, res_id: u16, data: &[u8]) {
+    append_image_resource_block_named(buf, res_id, "", data);
 }
 
 fn append_pascal_name_padded4(extra: &mut Vec<u8>, name: &str) {
@@ -320,13 +379,51 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
 
     out.extend_from_slice(&0_u32.to_be_bytes()); // Color Mode Data
 
-    // Section 3: Image Resources (`1037` Global Lighting Angle, `1049` Global Altitude, `1042` Effects Visible)
+    // Section 3: Image Resources (`1005` Resolution, `1032` Guides, `1037`/`1049`/`1042` Global Light, `1025`/`2000+` Paths)
     let mut img_res = Vec::new();
+    let mut res_1005 = Vec::with_capacity(16);
+    res_1005.extend_from_slice(&((st.resolution_ppi.0.max(1.0) * 65536.0).round() as i32).to_be_bytes());
+    res_1005.extend_from_slice(&1_u16.to_be_bytes());
+    res_1005.extend_from_slice(&1_u16.to_be_bytes());
+    res_1005.extend_from_slice(&((st.resolution_ppi.1.max(1.0) * 65536.0).round() as i32).to_be_bytes());
+    res_1005.extend_from_slice(&1_u16.to_be_bytes());
+    res_1005.extend_from_slice(&1_u16.to_be_bytes());
+    append_image_resource_block(&mut img_res, 1005, &res_1005);
+
+    if !st.guides.is_empty() {
+        let mut gbuf = Vec::with_capacity(16 + st.guides.len() * 5);
+        gbuf.extend_from_slice(&1_u32.to_be_bytes());
+        gbuf.extend_from_slice(&576_u32.to_be_bytes());
+        gbuf.extend_from_slice(&576_u32.to_be_bytes());
+        gbuf.extend_from_slice(&(st.guides.len() as u32).to_be_bytes());
+        for g in &st.guides {
+            gbuf.extend_from_slice(&((g.position_px * 32.0).round() as i32).to_be_bytes());
+            gbuf.push(if g.vertical { 0 } else { 1 });
+        }
+        append_image_resource_block(&mut img_res, 1032, &gbuf);
+    }
+
     let gl_ang = st.global_light_angle.round() as i32;
     let gl_alt = st.global_light_altitude.round() as i32;
     append_image_resource_block(&mut img_res, 1037, &gl_ang.to_be_bytes());
     append_image_resource_block(&mut img_res, 1049, &gl_alt.to_be_bytes());
     append_image_resource_block(&mut img_res, 1042, &[u8::from(st.effects_visible)]);
+
+    let mut next_saved_path_id = 2000_u16;
+    for dp in &st.document_paths {
+        let raw_recs = encode_raw_path_records(&dp.subpaths);
+        let rid = if dp.is_working_path {
+            1025
+        } else if (2000..=2998).contains(&dp.resource_id) {
+            dp.resource_id
+        } else {
+            let id = next_saved_path_id;
+            next_saved_path_id = (next_saved_path_id + 1).min(2998);
+            id
+        };
+        let pname = if dp.is_working_path { "" } else { dp.name.as_str() };
+        append_image_resource_block_named(&mut img_res, rid, pname, &raw_recs);
+    }
     out.extend_from_slice(&(img_res.len() as u32).to_be_bytes());
     out.extend_from_slice(&img_res);
 
@@ -574,9 +671,18 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     for y in 0..h_usize {
         for x in 0..w_usize {
             let c = flat.get(x as i32, y as i32).to_srgb8_dithered(x, y);
-            r_all.push(c.0[0]);
-            g_all.push(c.0[1]);
-            b_all.push(c.0[2]);
+            let a = u32::from(c.0[3]);
+            // GIMP `psd-export.c` line 2359: blend merged RGB against white (`layer_count < 0`)!
+            let blend_white = |ch_v: u8| -> u8 {
+                if a == 255 {
+                    ch_v
+                } else {
+                    (((u32::from(ch_v) * a + 128) / 255) + (255 - a)).min(255) as u8
+                }
+            };
+            r_all.push(blend_white(c.0[0]));
+            g_all.push(blend_white(c.0[1]));
+            b_all.push(blend_white(c.0[2]));
             a_all.push(c.0[3]);
         }
     }

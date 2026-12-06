@@ -9,6 +9,9 @@ use crate::psd_adj_vec::{
     AdjustmentSpec, PsdVectorMask,
 };
 use crate::psd_fx::{composite_styled_layer_onto, render_styled_standalone, LayerStyles};
+use crate::psd_smart_text::{
+    render_psd_text_layer, PsdDocumentPath, PsdGuide, PsdLayerMeta,
+};
 use crate::tile::TileSurface;
 use std::collections::BTreeMap;
 
@@ -45,6 +48,8 @@ pub struct Layer {
     pub vector_mask: Option<PsdVectorMask>,
     /// Non-destructive Photoshop Layer Styles (`lrFX` / `lfx2` / `Strata-Pipe` `fx_*`).
     pub styles: LayerStyles,
+    /// Optional rich Photoshop layer metadata (`lyid`, `lclr`, `clbl`, `knko`, `TySh` text engine, `SoLd` smart object).
+    pub psd_meta: Option<Box<PsdLayerMeta>>,
     pub telemetry: PaintTelemetry,
 }
 
@@ -116,6 +121,26 @@ impl Layer {
             base[3] += mt + mb;
         }
         base
+    }
+
+    /// Re-render this layer's surface from its non-destructive `PsdTextLayerInfo` (`TySh` + `EngineData`) if present!
+    pub fn rebuild_from_psd_text(&mut self) -> bool {
+        if let Some(ref tinfo) = self.psd_meta.as_ref().and_then(|m| m.text_info.as_ref()) {
+            let (surf, tx, ty, lines) = render_psd_text_layer(tinfo);
+            let fsz = tinfo.primary_font_size_px();
+            let txt = tinfo.text.clone();
+            self.surface = surf;
+            self.x = tx;
+            self.y = ty;
+            self.kind = LayerKind::Text {
+                text: txt,
+                lines: lines.max(1),
+                font_size: fsz,
+            };
+            true
+        } else {
+            false
+        }
     }
 
     /// Translate layer (and if a vector mask is linked `!not_linked`, translate its normalized knots when canvas dims are known).
@@ -367,6 +392,20 @@ fn composite_layer_list_with_env(
         } else {
             // Render `base` raw silhouette (including `base.vector_mask`), composite all `clipped_followers`
             // (including clipped Adjustment Layers!) onto `unit`, and wrap `base.styles` cleanly around `base_surf`!
+            let blend_clipped_as_group = base
+                .psd_meta
+                .as_ref()
+                .map_or(true, |m| m.blend_clipped_as_group);
+            if !blend_clipped_as_group {
+                // `clbl == 0`: Composite `base` first, then blend each clipped follower independently against `dst`!
+                composite_single_layer(dst, base, offset_x, offset_y, env);
+                for cl in clipped_followers {
+                    composite_clipped_onto_existing_mask(dst, cl, base, offset_x, offset_y, env);
+                }
+                i = j;
+                continue;
+            }
+
             let (base_surf, bx, by) = materialize_raw_layer_surface(base, env);
             let mut unit = if (base.fill_opacity - 1.0).abs() < 1e-5 {
                 base_surf.clone()
@@ -514,6 +553,31 @@ fn composite_single_layer(dst: &mut TileSurface, layer: &Layer, offset_x: i32, o
     let has_fx = env.effects_visible && layer.styles.has_active_effects();
     let has_fill_op = (layer.fill_opacity - 1.0).abs() >= 1e-5;
     let has_vm = layer.vector_mask.as_ref().is_some_and(|v| !v.disabled);
+
+    let knockout = layer.psd_meta.as_ref().map_or(0, |m| m.knockout);
+    if knockout > 0 && layer.fill_opacity < 1.0 - 1e-5 {
+        let (raw_surf, rx, ry) = materialize_raw_layer_surface(layer, env);
+        let punch = ((1.0 - layer.fill_opacity) * layer.opacity).clamp(0.0, 1.0);
+        if punch > 1e-6 {
+            for sy in 0..raw_surf.height as i32 {
+                let dy = ry + offset_y + sy;
+                if dy < 0 || dy >= dst.height as i32 {
+                    continue;
+                }
+                for sx in 0..raw_surf.width as i32 {
+                    let dx = rx + offset_x + sx;
+                    if dx < 0 || dx >= dst.width as i32 {
+                        continue;
+                    }
+                    let sa = raw_surf.get(sx, sy).0[3];
+                    if sa > 1e-6 {
+                        let keep = (1.0 - sa * punch).clamp(0.0, 1.0);
+                        dst.set(dx, dy, dst.get(dx, dy).scale_alpha(keep));
+                    }
+                }
+            }
+        }
+    }
 
     if has_fx || has_fill_op || has_vm {
         let (raw_surf, rx, ry) = materialize_raw_layer_surface(layer, env);
@@ -678,12 +742,18 @@ pub struct SceneState {
     pub height: u32,
     pub bg_color: PremulRgba,
     pub safe_margin: i32,
+    /// PSD Image Resource `1005` Horizontal & Vertical Resolution in PPI (`(72.0, 72.0)` default).
+    pub resolution_ppi: (f32, f32),
     /// PSD Image Resource `1037` Global Lighting Angle in degrees (`120.0` Photoshop UI default; `30.0` GIMP PSD default).
     pub global_light_angle: f32,
     /// PSD Image Resource `1049` Global Lighting Altitude in degrees (`30.0` default).
     pub global_light_altitude: f32,
     /// PSD Image Resource `1042` Master Show/Hide All Layer Effects (`true` default).
     pub effects_visible: bool,
+    /// PSD Image Resource `1032` Horizontal & Vertical Ruler Guides in canvas pixels.
+    pub guides: Vec<PsdGuide>,
+    /// PSD Image Resource `1025` Working Path & `2000..=2998` Named Document Bezier Paths.
+    pub document_paths: Vec<PsdDocumentPath>,
     pub layers: Vec<Layer>,
     pub scalars: BTreeMap<String, f64>,
 }
@@ -695,9 +765,12 @@ impl Default for SceneState {
             height: 630,
             bg_color: Srgb8([15, 23, 42, 255]).to_premul_linear(),
             safe_margin: 40,
+            resolution_ppi: (72.0, 72.0),
             global_light_angle: 120.0,
             global_light_altitude: 30.0,
             effects_visible: true,
+            guides: Vec::new(),
+            document_paths: Vec::new(),
             layers: Vec::new(),
             scalars: BTreeMap::new(),
         }

@@ -305,8 +305,16 @@ pub fn render_annotated_preview(scene: &CanvasScene) -> TileSurface {
     let bbox_amber = Srgb8([251, 191, 36, 180]).to_premul_linear();
     let spine_magenta = Srgb8([244, 114, 182, 220]).to_premul_linear();
 
-    // 1. Safe-zone dashed rectangle
+    // 1. Safe-zone dashed rectangle & PSD ruler guides (`1032`)
     draw_dashed_rect(&mut surf, safe, safe, cw - safe * 2, ch - safe * 2, guide_cyan);
+    for g in &st.guides {
+        let p = g.position_px.round() as i32;
+        if g.vertical && p >= 0 && p < cw {
+            draw_line(&mut surf, p, 0, p, (ch - 1).max(0), guide_cyan);
+        } else if !g.vertical && p >= 0 && p < ch {
+            draw_line(&mut surf, 0, p, (cw - 1).max(0), p, guide_cyan);
+        }
+    }
 
     // 2. Layer bounding boxes & brush stroke/smudge spines
     for layer in &st.layers {

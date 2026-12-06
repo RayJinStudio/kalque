@@ -35,7 +35,7 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "eval",
-            "description": format!("Run Strata-Pipe v0.7 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n{SPEC_PIPE}"),
+            "description": format!("Run Strata-Pipe v0.8 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n{SPEC_PIPE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
