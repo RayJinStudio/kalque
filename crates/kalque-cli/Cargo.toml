@@ -1,0 +1,19 @@
+[package]
+name = "kalque-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Headless CLI for Kalque 2D image compositing, brush/smudge & PSD export"
+
+[[bin]]
+name = "kalque"
+path = "src/main.rs"
+
+[dependencies]
+kalque-core = { path = "../kalque-core" }
+kalque-lang = { path = "../kalque-lang" }
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,19 +1,19 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/strata-core",
-    "crates/strata-lang",
-    "crates/strata-cli",
-    "crates/strata-mcp",
-    "crates/strata-wasm",
-    "crates/strata-print",
+    "crates/kalque-core",
+    "crates/kalque-lang",
+    "crates/kalque-cli",
+    "crates/kalque-mcp",
+    "crates/kalque-wasm",
+    "crates/kalque-print",
 ]
 default-members = [
-    "crates/strata-core",
-    "crates/strata-lang",
-    "crates/strata-cli",
-    "crates/strata-mcp",
-    "crates/strata-print",
+    "crates/kalque-core",
+    "crates/kalque-lang",
+    "crates/kalque-cli",
+    "crates/kalque-mcp",
+    "crates/kalque-print",
 ]
 
 [workspace.package]

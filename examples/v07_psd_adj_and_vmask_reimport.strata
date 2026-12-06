@@ -1,9 +1,0 @@
-# Re-import the `.psd` exported by `v07_psd_adj_and_vmask.strata` (preserving all `levl`/`curv`/`hue2`/`blnc` adjustments,
-# `vmsk` 8.24 Bezier boolean subpaths, `lfx2` styles, `iOpa`, and `clip_to` links!)
-import_psd("../../demo_out/v07_psd_adj_vmask.psd", resize_canvas=true)
-global_light(angle=48, alt=38)
-
-往返验证标 = badge_pill("PSD levl/curv/hue2/blnc + vmsk ROUND-TRIP OK", bg="#064e3bee", fg="#6ee7b7", size=16, pad=(18, 9))
-  | place(at=anchor("top_right_safe"))
-  | fx_outer_glow(blur=14, spread=0.15, color="#10b98188", blend="screen")
-  | fx_stroke(size=2, color="#34d399", pos="inside")

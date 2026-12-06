@@ -1,0 +1,110 @@
+# Kalque v0.7.0 Showcase — Non-Destructive PSD Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`) & `vmsk` Bezier Vector Masks
+canvas(1200, 675, bg="#070c18", safe=48)
+global_light(angle=128, alt=36)
+
+# 1. Rich multi-stop twilight backdrop + warm/cool glowing spheres
+bg_base = gradient("linear", w=1200, h=675, from=(0, 0), to=(1200, 675), stops=[
+  (0.0, "#0f172a"),
+  (0.48, "#1e1b4b"),
+  (1.0, "#172554")
+]) | grain(amt=0.012, seed=11)
+
+glow_left = gradient("radial", w=520, h=520, from=(260, 260), to=(515, 260), stops=[
+  (0.0, "#f43f5e88"),
+  (0.55, "#e11d4830"),
+  (1.0, "#e11d4800")
+]) | place(70, 90)
+
+glow_right = gradient("radial", w=560, h=560, from=(280, 280), to=(555, 280), stops=[
+  (0.0, "#38bdf888"),
+  (0.55, "#0284c730"),
+  (1.0, "#0284c700")
+]) | place(590, 110)
+
+# 2. Smoked-glass main stage card
+主舞台卡 = rect(1040, 450, radius=32, fill="#090f1f")
+  | place(at=anchor("center"), dx=0, dy=28)
+  | fill_opacity(0.58)
+  | fx_bevel(size=7, depth=135, soften=2, style="inner", hi_color="#ffffff", hi_op=0.72, sh_color="#020617", sh_op=0.68, global=true)
+  | fx_stroke(size=2, pos="inside", stops=[(0.0, "#f43f5e"), (0.5, "#a855f7"), (1.0, "#38bdf8")], angle=15)
+  | fx_shadow(blur=30, dist=18, angle=128, spread=0.08, color="#020617ee", global=true)
+
+# 3. Boolean Bezier Vector Mask (`vmsk` Combine + Subtract + Intersect!) 3D Precision Ring Emblem on Left
+贝塞尔布尔环 = gradient("linear", w=1200, h=675, from=(140, 220), to=(420, 520), stops=[
+  (0.0, "#fb7185"),
+  (0.5, "#f43f5e"),
+  (1.0, "#fbbf24")
+])
+  | vmask([
+      vmask_ellipse(275, 375, 112, 112, op="combine"),
+      vmask_ellipse(275, 375, 56, 56, op="subtract"),
+      vmask_rect(257, 240, 36, 270, radius=8, op="subtract")
+    ])
+  | fx_bevel(size=8, depth=170, soften=1, style="inner", hi_color="#fff1f2", hi_op=0.90, sh_color="#4c0519", sh_op=0.80, global=true)
+  | fx_stroke(size=2, color="#fda4af", pos="outside")
+  | fx_shadow(blur=18, dist=10, angle=128, color="#020617dd", global=true)
+
+# Clipped `hue2` Adjustment Layer (`clip_to` + `vmsk` half-split!): shifts ONLY the right half of `贝塞尔布尔环` from Rose-Gold -> Emerald-Cyan!
+局部色相调整 = adj_hsl(reds=(155, 0.20, 0.0), yellows=(120, 0.15, 0.0))
+  | vmask(vmask_rect(275, 220, 150, 310))
+  | clip_to(贝塞尔布尔环)
+
+环心字 = text("vmsk", size=30, weight=800, color="#f8fafc")
+  | place(238, 360)
+  | fx_shadow(blur=6, dist=3, angle=128, color="#020617ee", global=true)
+
+# 4. S-Wave Bezier Vector-Masked `curv` + `blnc` Color-Grading Zone on Right Half of Stage!
+右半曲线调色 = adj_curves(
+  pts=[(0, 0), (58, 42), (188, 224), (255, 255)],
+  b=[(0, 24), (255, 248)]
+) | vmask([
+  vmask_bezier([
+    ((640, 140), (660, 140), (590, 260)),
+    ((730, 420), (650, 590), (650, 590)),
+    ((1120, 590), (1120, 590), (1120, 590)),
+    ((1120, 140), (1120, 140), (1120, 140))
+  ], closed=true, op="combine"),
+  vmask_rect(80, 140, 1040, 450, radius=32, op="intersect")
+])
+
+右半色彩平衡 = adj_color_balance(
+  shadows=(-0.28, 0.05, 0.32),
+  midtones=(-0.10, 0.08, 0.18),
+  highlights=(0.18, 0.10, -0.12),
+  preserve_lum=true
+) | vmask(vmask_rect(660, 150, 460, 445, radius=24))
+
+# 5. Header Badge & High-Contrast Technical Typography
+顶部徽章 = badge_pill("KALQUE v0.7 · PSD ADJUSTMENT & VECTOR MASK", bg="#0f172aee", fg="#7dd3fc", size=17, pad=(20, 9))
+  | place(at=anchor("top_left_safe"))
+  | fx_outer_glow(blur=16, spread=0.18, color="#38bdf899", blend="screen")
+  | fx_stroke(size=2, color="#38bdf8", pos="inside")
+
+主标题 = text("PSD 调整图层与贝塞尔蒙版", size=48, weight=800, color="#ffffff")
+  | place(440, 218)
+  | fx_outer_glow(blur=16, spread=0.12, color="#38bdf899", blend="screen")
+  | fx_shadow(blur=12, dist=5, angle=128, color="#020617f2", global=true)
+
+副标题 = text("levl 色阶 · curv 样条曲线 · hue2 六区间色相 · blnc 色彩平衡 · vmsk 8.24 布尔路径", size=20, weight=700, color="#f1f5f9")
+  | place(442, 306)
+  | fx_shadow(blur=8, dist=3, angle=128, color="#020617ee", global=true)
+
+# 6. Dual Feature Pills inside Stage
+左特性签 = rect(310, 58, radius=29, fill="#881337")
+  | place(442, 386)
+  | fill_opacity(0.45)
+  | fx_stroke(size=2, color="#fb7185", pos="inside")
+
+左特性字 = text("CLIPPED hue2 + BOOLEAN vmsk", size=17, weight=700, color="#ffffff")
+  | place(505, 408)
+
+右特性签 = rect(320, 58, radius=29, fill="#0c4a6e")
+  | place(774, 386)
+  | fill_opacity(0.45)
+  | fx_stroke(size=2, color="#38bdf8", pos="inside")
+
+右特性字 = text("BEZIER curv + blnc GRADING", size=17, weight=700, color="#ffffff")
+  | place(853, 408)
+
+# 7. Subtle Master `levl` Polish Adjustment Layer across whole scene
+全局色阶微调 = adj_levels(black=4, gamma=1.04, white=252)

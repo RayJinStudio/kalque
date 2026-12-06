@@ -1,5 +1,5 @@
 {
-  "name": "strata-img",
+  "name": "kalque",
   "version": "0.9.0",
   "description": "Pure-Rust headless 2D layer compositor, brush/smudge/heal, chroma-key & perspective engine built for AI agents — CLI, WASM SDK, and 4-tool MCP server.",
   "license": "MIT OR Apache-2.0",
@@ -12,25 +12,23 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.mjs"
     },
-    "./wasm": "./wasm/strata.wasm"
+    "./wasm": "./wasm/kalque.wasm"
   },
   "bin": {
-    "strata": "bin/strata.mjs",
-    "strata-img": "bin/strata.mjs",
-    "strata-mcp": "bin/strata-mcp.mjs",
-    "strata-img-mcp": "bin/strata-mcp.mjs"
+    "kalque": "bin/kalque.mjs",
+    "kalque-mcp": "bin/kalque-mcp.mjs"
   },
   "files": [
     "bin/",
     "lib/",
-    "wasm/strata.wasm",
-    "grammar/strata_pipe.gbnf",
+    "wasm/kalque.wasm",
+    "grammar/kalque_pipe.gbnf",
     "SKILL.md",
     "llms.txt",
     "README.md"
   ],
   "scripts": {
-    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p strata-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/strata_wasm.wasm wasm/strata.wasm",
+    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p kalque-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/kalque_wasm.wasm wasm/kalque.wasm",
     "test": "node tests/npm_smoke.mjs",
     "bench": "python3 bench/run_benchmark.py"
   },
@@ -48,7 +46,7 @@
     "smudge",
     "wasm",
     "rust",
-    "strata"
+    "kalque"
   ],
   "engines": {
     "node": ">=18.0.0"

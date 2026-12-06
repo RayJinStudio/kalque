@@ -157,6 +157,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
+name = "kalque-cli"
+version = "0.9.0"
+dependencies = [
+ "kalque-core",
+ "kalque-lang",
+ "serde_json",
+]
+
+[[package]]
+name = "kalque-core"
+version = "0.9.0"
+dependencies = [
+ "ab_glyph",
+ "flate2",
+ "image-webp",
+ "jpeg-decoder",
+ "jpeg-encoder",
+ "png",
+ "resvg",
+ "serde",
+]
+
+[[package]]
+name = "kalque-lang"
+version = "0.9.0"
+dependencies = [
+ "kalque-core",
+]
+
+[[package]]
+name = "kalque-mcp"
+version = "0.9.0"
+dependencies = [
+ "kalque-core",
+ "kalque-lang",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kalque-print"
+version = "0.9.0"
+dependencies = [
+ "kalque-core",
+ "kalque-lang",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "kalque-wasm"
+version = "0.9.0"
+dependencies = [
+ "kalque-core",
+ "kalque-lang",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -358,66 +418,6 @@ name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
-
-[[package]]
-name = "strata-cli"
-version = "0.9.0"
-dependencies = [
- "serde_json",
- "strata-core",
- "strata-lang",
-]
-
-[[package]]
-name = "strata-core"
-version = "0.9.0"
-dependencies = [
- "ab_glyph",
- "flate2",
- "image-webp",
- "jpeg-decoder",
- "jpeg-encoder",
- "png",
- "resvg",
- "serde",
-]
-
-[[package]]
-name = "strata-lang"
-version = "0.9.0"
-dependencies = [
- "strata-core",
-]
-
-[[package]]
-name = "strata-mcp"
-version = "0.9.0"
-dependencies = [
- "serde",
- "serde_json",
- "strata-core",
- "strata-lang",
-]
-
-[[package]]
-name = "strata-print"
-version = "0.9.0"
-dependencies = [
- "serde",
- "serde_json",
- "strata-core",
- "strata-lang",
-]
-
-[[package]]
-name = "strata-wasm"
-version = "0.9.0"
-dependencies = [
- "serde",
- "serde_json",
- "strata-core",
- "strata-lang",
-]
 
 [[package]]
 name = "strict-num"

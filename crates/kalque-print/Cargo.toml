@@ -1,0 +1,20 @@
+[package]
+name = "kalque-print"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Print preflight & DFM audit addon (DPI, bleed coverage, CMYK total ink limit & out-of-gamut check) for Kalque"
+
+[[bin]]
+name = "kalque-print"
+path = "src/main.rs"
+
+[dependencies]
+kalque-core = { path = "../kalque-core" }
+kalque-lang = { path = "../kalque-lang" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

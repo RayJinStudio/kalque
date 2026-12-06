@@ -1,0 +1,20 @@
+[package]
+name = "kalque-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pure-Rust GIMP-parity CoW tile compositor, multi-channel PSD/PSB layer parser, WebP/SVG/GBR I/O, brush & matting kernel"
+
+[dependencies]
+serde.workspace = true
+png.workspace = true
+jpeg-decoder.workspace = true
+jpeg-encoder.workspace = true
+image-webp.workspace = true
+resvg.workspace = true
+ab_glyph.workspace = true
+flate2.workspace = true
+
+[lints]
+workspace = true

@@ -1,12 +1,12 @@
-# Strata v0.9.0 — Pure-Rust 1:1 GIMP-Structured 2D Compositor, 64-Bit PSB Exporter, Pattern Engine & Non-Destructive PSD Layer Suite
+# Kalque v0.9.0 — Pure-Rust 1:1 GIMP-Structured 2D Compositor, 64-Bit PSB Exporter, Pattern Engine & Non-Destructive PSD Layer Suite
 
-Strata rewrites headless GIMP's 2D layer compositing, multi-channel Adobe `.psd` (`version = 1`) & **64-bit Large Document `.psb` (`version = 2`, up to `300,000 × 300,000` px)** import/export, **`Patt` / `Pat2` / `Pat3` VirtualMemoryArrayList patterns & `PtFl` Pattern Fill layers**, Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`), Bezier Vector Masks (`vmsk`/`vsms` + `vscg`/`vstk`), Type Tool (`TySh`/`Txt2`), Smart Objects (`SoLd`/`lnk2`), and Layer Styles (`lrFX` + `lfx2`) in pure Rust—organized **1:1 following GNOME GIMP's C source tree** (`app/core/`, `app/operations/layer_modes/`, `app/operations/`, `app/paint/`, `app/text/`, `plug_ins/common/`, `plug_ins/file_psd/`), paired with `Strata-Pipe` v0.9, `64×64` CoW tiles, 6 automatic visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`), a ~2.8 MB native binary, and a **~1.8 MB zero-dependency `npx` WASM distribution**.
+Kalque rewrites headless GIMP's 2D layer compositing, multi-channel Adobe `.psd` (`version = 1`) & **64-bit Large Document `.psb` (`version = 2`, up to `300,000 × 300,000` px)** import/export, **`Patt` / `Pat2` / `Pat3` VirtualMemoryArrayList patterns & `PtFl` Pattern Fill layers**, Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`), Bezier Vector Masks (`vmsk`/`vsms` + `vscg`/`vstk`), Type Tool (`TySh`/`Txt2`), Smart Objects (`SoLd`/`lnk2`), and Layer Styles (`lrFX` + `lfx2`) in pure Rust—organized **1:1 following GNOME GIMP's C source tree** (`app/core/`, `app/operations/layer_modes/`, `app/operations/`, `app/paint/`, `app/text/`, `plug_ins/common/`, `plug_ins/file_psd/`), paired with `Kalque-Pipe` v0.9, `64×64` CoW tiles, 6 automatic visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`), a ~2.8 MB native binary, and a **~1.8 MB zero-dependency `npx` WASM distribution**.
 
-## 1:1 GNOME GIMP Source Tree Mapping (`crates/strata-core/src/`)
+## 1:1 GNOME GIMP Source Tree Mapping (`crates/kalque-core/src/`)
 
-To make `strata-core` immediately familiar to GNOME GIMP contributors, every subsystem is decomposed into small, single-responsibility modules (~60–920 lines) mirroring GIMP's exact directory and filename layout:
+To make `kalque-core` immediately familiar to GNOME GIMP contributors, every subsystem is decomposed into small, single-responsibility modules (~60–920 lines) mirroring GIMP's exact directory and filename layout:
 
-| GIMP C Path (`repos/gimp/`) | `strata-core/src/` Module | Responsibility |
+| GIMP C Path (`repos/gimp/`) | `kalque-core/src/` Module | Responsibility |
 | :--- | :--- | :--- |
 | `app/core/gimpbuffer.c` | `app/core/gimpbuffer.rs` | `64×64` Copy-on-Write (`Arc<Tile64>`) `TileSurface` buffer |
 | `app/core/gimpimage.c`, `gimpimage-guides.c`, `gimpimage-undo.c` | `app/core/gimpimage.rs` | `CanvasScene`, `SceneState`, resolution PPI, guides, `Patt` registry & CoW undo snapshots |
@@ -50,7 +50,7 @@ To make `strata-core` immediately familiar to GNOME GIMP contributors, every sub
 - **`Patt` / `Pat2` / `Pat3` VirtualMemoryArrayList & `PtFl` Pattern Fill Pipeline**:
   - Decodes & encodes Photoshop `Patt` / `Pat2` / `Pat3` pattern libraries (`VirtualMemoryArrayList` across Bitmap, Grayscale, Indexed, RGB, CMYK, Lab & Multichannel, 1/8/16/32-bit depths, Raw / PackBits RLE / zlib ZIP / ZIP-Prediction, plus slot `max_channels + 1` sheet transparency alpha).
   - Decodes, non-destructively renders (periodic bilinear above `50%` scale + multi-tap box area-averaging at $\le 50\%$ scale + integer anchor snapping at `100%` / `0°`), and exports `PtFl` Pattern Fill layers (`0×0` pixel rect + `fxrp` reference origin + optional `-2` user mask & `vmsk` vector mask), `lfx2` `patternFill` / `patternFillMulti` (`PatternOverlayStyle`), `FrFX` `Ptrn` pattern strokes, and `vscg` `PtFl` vector shape pattern fills.
-  - Added `Strata-Pipe` v0.9 primitives: `define_pattern("name", tile, w=, h=, id=)`, `pattern_fill("name", scale=100, angle=0, phase=(0,0), align=true)`, `fx_pattern_overlay(...)`, and `fx_stroke(..., pattern=)`.
+  - Added `Kalque-Pipe` v0.9 primitives: `define_pattern("name", tile, w=, h=, id=)`, `pattern_fill("name", scale=100, angle=0, phase=(0,0), align=true)`, `fx_pattern_overlay(...)`, and `fx_stroke(..., pattern=)`.
 
 ## Quickstart (`define_pattern`, `pattern_fill`, `.psb` Export, Native & `npx` WASM)
 

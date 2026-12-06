@@ -1,7 +1,7 @@
-# Strata — Headless 2D Compositor & Brush/Smudge Engine for AI Agents
+# Kalque — Headless 2D Compositor & Brush/Smudge Engine for AI Agents
 
 > Pure-Rust headless 2D layer compositing, non-destructive color grading, CJK/Latin typography, wet/dry smudge, Laplace seamless spot healing, and 4-tool MCP server.
 
 - [Agent Skill Reference](SKILL.md)
-- [GBNF Constrained Grammar](grammar/strata_pipe.gbnf)
-- [Showcase Script](examples/hero_poster.strata)
+- [GBNF Constrained Grammar](grammar/kalque_pipe.gbnf)
+- [Showcase Script](examples/hero_poster.kq)

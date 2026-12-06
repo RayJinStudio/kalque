@@ -1,0 +1,20 @@
+[package]
+name = "kalque-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Zero-tokio compact stdio JSON-RPC 2.0 MCP server (4 tools, inline PNG preview) for Kalque"
+
+[[bin]]
+name = "kalque-mcp"
+path = "src/main.rs"
+
+[dependencies]
+kalque-core = { path = "../kalque-core" }
+kalque-lang = { path = "../kalque-lang" }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

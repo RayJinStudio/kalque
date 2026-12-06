@@ -4,24 +4,24 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { loadStrata } from "../lib/index.mjs";
+import { loadKalque } from "../lib/index.mjs";
 
 const tmpOut = new URL("./tmp_wasm_out/", import.meta.url);
 mkdirSync(tmpOut, { recursive: true });
 
 // 1. Direct WASM SDK smoke test (PSD Adjustment Layers `levl`/`curv`/`hue2`/`blnc` + `vmsk` Bezier Vector Mask + `lfx2` Styles!)
-const strata = await loadStrata();
-assert.ok(strata.spec().includes("Strata-Pipe v0.9"));
-assert.ok(strata.spec("psd").includes("vmsk"));
+const kalque = await loadKalque();
+assert.ok(kalque.spec().includes("Kalque-Pipe v0.9"));
+assert.ok(kalque.spec("psd").includes("vmsk"));
 
 const svgStar = new TextEncoder().encode(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
     <polygon points="16,2 20,11 30,12 22,19 24,29 16,24 8,29 10,19 2,12 12,11" fill="#38bdf8"/>
   </svg>`
 );
-strata.putAsset("star_tip.svg", svgStar);
+kalque.putAsset("star_tip.svg", svgStar);
 
-const sess = strata.createSession();
+const sess = kalque.createSession();
 const summary = sess.eval(`
   canvas(640, 360, bg="#0b1020", safe=24)
   global_light(angle=125, alt=35)
@@ -61,7 +61,7 @@ assert.equal(psbBytes[5], 2);
 sess.dispose();
 
 // 1c. Test v0.9 `define_pattern` + `pattern_fill` (`PtFl`) + `fx_pattern_overlay` -> `.psb` round-trip in WASM!
-const sessPat = strata.createSession();
+const sessPat = kalque.createSession();
 const patSum = sessPat.eval(`
   canvas(240, 160, bg="#0b1020", safe=16)
   t = group([layer(12, 12, fill="#1e293b"), layer(6, 6, fill="#f43f5e")])
@@ -71,16 +71,16 @@ const patSum = sessPat.eval(`
 `);
 assert.ok(patSum.includes("OVF=0.0%") && patSum.includes("pattern_overlay"), `Unexpected pattern summary: ${patSum}`);
 const patPsb = sessPat.exportBytes("psb");
-strata.putAsset("pat_v09.psb", patPsb);
+kalque.putAsset("pat_v09.psb", patPsb);
 sessPat.dispose();
-const sessPatReload = strata.createSession();
+const sessPatReload = kalque.createSession();
 const patReloadSum = sessPatReload.eval('import_psd("pat_v09.psb")');
 assert.ok(patReloadSum.includes("背景格纹") && patReloadSum.includes("卡片"), `Expected reloaded PSB pattern layers: ${patReloadSum}`);
 sessPatReload.dispose();
 
 // 1b. Re-import `.psd` (preserving `curv` Adjustment Layer + `vmsk` Bezier donut + `lfx2` Styles + `luni` Unicode) in fresh WASM session!
-strata.putAsset("roundtrip_v07.psd", psdBytes);
-const sess2 = strata.createSession();
+kalque.putAsset("roundtrip_v07.psd", psdBytes);
+const sess2 = kalque.createSession();
 const importSummary = sess2.eval(`
   import_psd("roundtrip_v07.psd")
   色相微调 = adj_hsl(h=25, s=0.15) | clip_to(矢量圆环)
@@ -90,8 +90,8 @@ assert.ok(importSummary.includes("矢量圆环") && importSummary.includes("vmas
 assert.ok(importSummary.includes("adj:hue2"), `Expected appended hue2 layer: ${importSummary}`);
 sess2.dispose();
 
-// 2. Test `bin/strata-mcp.mjs` over live stdio JSON-RPC
-const mcpProc = spawn(process.execPath, ["bin/strata-mcp.mjs"], { stdio: ["pipe", "pipe", "inherit"] });
+// 2. Test `bin/kalque-mcp.mjs` over live stdio JSON-RPC
+const mcpProc = spawn(process.execPath, ["bin/kalque-mcp.mjs"], { stdio: ["pipe", "pipe", "inherit"] });
 const sendRpc = (obj) =>
   new Promise((resolvePromise) => {
     const onData = (chunk) => {

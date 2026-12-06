@@ -9,7 +9,7 @@ export interface ExportOptions {
   quality?: number;
 }
 
-export interface StrataSession {
+export interface KalqueSession {
   eval(code: string, options?: EvalOptions): string;
   inspect(layer?: string): string;
   tx(action: "checkpoint" | "rollback" | "undo" | "reset", tag?: string): string;
@@ -17,10 +17,10 @@ export interface StrataSession {
   dispose(): void;
 }
 
-export interface StrataEngine {
+export interface KalqueEngine {
   putAsset(name: string, dataBytes: Uint8Array): void;
   spec(topic?: string | null, gbnf?: boolean): string;
-  createSession(): StrataSession;
+  createSession(): KalqueSession;
 }
 
-export function loadStrata(wasmUrlOrBytes?: URL | string | Uint8Array): Promise<StrataEngine>;
+export function loadKalque(wasmUrlOrBytes?: URL | string | Uint8Array): Promise<KalqueEngine>;

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Automated Head-to-Head Benchmark Suite (`bench/run_benchmark.py`):
-Evaluates Strata v0.4.0 (`Strata-Pipe`) vs. Idiomatic Python `Pillow` (`PIL`)
+Evaluates Kalque v0.4.0 (`Kalque-Pipe`) vs. Idiomatic Python `Pillow` (`PIL`)
 across 6 canonical 2D compositing, retouching, matting & perspective tasks.
 """
 import json
@@ -16,7 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
-STRATA_BIN = ROOT / "target" / "static-release" / "strata"
+KALQUE_BIN = ROOT / "target" / "static-release" / "kalque"
 RESULTS_DIR = ROOT / "bench" / "results"
 
 
@@ -28,14 +28,14 @@ def approx_tokens(code: str) -> int:
 
 
 # ============================================================================
-# 6 Canonical Benchmark Tasks (Pillow Python Script vs. Strata-Pipe Script)
+# 6 Canonical Benchmark Tasks (Pillow Python Script vs. Kalque-Pipe Script)
 # ============================================================================
 
 TASKS = [
     {
         "id": "01_hero_banner",
         "name": "Product Hero Banner (Heal + Smudge + Relational CJK)",
-        "strata": '''canvas(1200, 630, bg="#090d16", safe=48)
+        "kalque": '''canvas(1200, 630, bg="#090d16", safe=48)
 bg = layer(1200, 630, fill="#090d16")
   | stroke(spline([(640,540),(880,320),(1120,140)]), brush=brush(r=150,hard=0.1), color="#1d4ed899")
   | smudge(spline([(660,520),(900,300),(1100,160)]), brush=brush(r=90,hard=0.15), rate=0.8, flow=0.3, color="#38bdf8")
@@ -74,7 +74,7 @@ img.save(OUT_PNG)''',
     {
         "id": "02_card_grid_clipping",
         "name": "3-Card Parametric Grid with Clipping Masks",
-        "strata": '''canvas(1200, 520, bg="#080c17", safe=48)
+        "kalque": '''canvas(1200, 520, bg="#080c17", safe=48)
 titles = ["Alpha Engine", "Clip Masking", "RLE PSD Export"]
 colors = ["#38bdf8", "#a78bfa", "#34d399"]
 def card(i, label, col) = (
@@ -111,7 +111,7 @@ img.save(OUT_PNG)''',
     {
         "id": "03_perspective_mockup",
         "name": "4-Point 3D Homography Screen Mockup",
-        "strata": '''canvas(1000, 600, bg="#070b14", safe=40)
+        "kalque": '''canvas(1000, 600, bg="#070b14", safe=40)
 screen = group([
   rect(420, 280, radius=18, fill="#0f172a", stroke="#38bdf8", sw=3) | place(0,0),
   text("3D Homography OK", size=28, weight=700, color="#38bdf8") | place(32, 42),
@@ -147,7 +147,7 @@ img.save(OUT_PNG)''',
     {
         "id": "04_chroma_key_composite",
         "name": "Green-Screen Chroma-Key Matting & Despill",
-        "strata": '''canvas(800, 500, bg="#0f172a", safe=36)
+        "kalque": '''canvas(800, 500, bg="#0f172a", safe=36)
 fg = open(GREEN_IMG)
   | chroma_key(color="#00e61a", tol=0.22, soft=0.09, despill=0.85)
   | shrink(1.0)
@@ -173,7 +173,7 @@ bg.save(OUT_PNG)''',
     {
         "id": "05_mandala_badge",
         "name": "6-Fold Mandala Symmetry & Glass Card",
-        "strata": '''canvas(720, 720, bg="#090d16", safe=40)
+        "kalque": '''canvas(720, 720, bg="#090d16", safe=40)
 art = layer(720, 720)
   | stroke(spline([(360,360),(440,220),(360,95)]), brush=brush(r=7,hard=0.45), color="#38bdf8cc", taper=(0.15,0.25), sym="mandala:8")
   | glow_ring = ellipse(220, 220, fill="#38bdf818") | place(at=anchor("center"))
@@ -198,7 +198,7 @@ img.save(OUT_PNG)''',
     {
         "id": "06_svg_texture_brush_psd",
         "name": "SVG Vector Import + Tangent Texture Brush + RLE PSD",
-        "strata": '''canvas(960, 540, bg="#0b1020", safe=40)
+        "kalque": '''canvas(960, 540, bg="#0b1020", safe=40)
 _tip = brush_tex(SVG_STAR, r=18, spacing=0.42, follow=true, alpha_mask=true, jitter=0.04, seed=5)
 trail = layer(960, 540)
   | stroke(spline([(120, 420), (460, 160), (840, 360)]), brush=_tip, color="#fbbf24", taper=(0.2, 0.2))
@@ -222,7 +222,7 @@ img.save(OUT_PNG)''',
 ]
 
 # Fix task 05 minor typo (`| glow_ring =` -> separate statement `glow_ring = ...`)
-TASKS[4]["strata"] = '''canvas(720, 720, bg="#090d16", safe=40)
+TASKS[4]["kalque"] = '''canvas(720, 720, bg="#090d16", safe=40)
 art = layer(720, 720)
   | stroke(spline([(360,360),(440,220),(360,95)]), brush=brush(r=7,hard=0.45), color="#38bdf8cc", taper=(0.15,0.25), sym="mandala:8")
 glow_ring = ellipse(180, 180, fill="#38bdf818") | place(at=anchor("center"))
@@ -242,22 +242,22 @@ def main():
 
     rows = []
     total_pil_toks = 0
-    total_strata_toks = 0
+    total_kalque_toks = 0
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         for task in TASKS:
             tid = task["id"]
             s_code = (
-                task["strata"]
+                task["kalque"]
                 .replace("GREEN_IMG", f'"{green_img}"')
                 .replace("SVG_STAR", f'"{svg_star}"')
             )
             p_code = task["pillow"]
 
-            s_toks = approx_tokens(task["strata"])
+            s_toks = approx_tokens(task["kalque"])
             p_toks = approx_tokens(p_code)
-            total_strata_toks += s_toks
+            total_kalque_toks += s_toks
             total_pil_toks += p_toks
 
             # 1. Run Pillow baseline
@@ -275,29 +275,29 @@ def main():
             exec(p_code, ns)
             pil_ms = (time.perf_counter() - t0) * 1000.0
 
-            # 2. Run Strata v0.4.0 native binary (PNG + RLE PSD + JSON lint)
-            strata_png = RESULTS_DIR / f"{tid}_strata.png"
-            strata_psd = tmp_dir / f"{tid}.psd"
+            # 2. Run Kalque v0.4.0 native binary (PNG + RLE PSD + JSON lint)
+            kalque_png = RESULTS_DIR / f"{tid}_kalque.png"
+            kalque_psd = tmp_dir / f"{tid}.psd"
             t1 = time.perf_counter()
             proc = subprocess.run(
                 [
-                    str(STRATA_BIN),
+                    str(KALQUE_BIN),
                     "eval",
                     "--strict",
                     "--json",
                     "--out",
-                    str(strata_png),
+                    str(kalque_png),
                     "--out",
-                    str(strata_psd),
+                    str(kalque_psd),
                 ],
                 input=s_code,
                 text=True,
                 capture_output=True,
                 check=True,
             )
-            strata_ms = (time.perf_counter() - t1) * 1000.0
+            kalque_ms = (time.perf_counter() - t1) * 1000.0
             lint = json.loads(proc.stdout)
-            psd_kb = round(strata_psd.stat().st_size / 1024.0, 1)
+            psd_kb = round(kalque_psd.stat().st_size / 1024.0, 1)
             raw_equiv_kb = round(
                 (lint["canvas_size"][0] * lint["canvas_size"][1] * 4 * (lint["visible_layers"] + 1)) / 1024.0,
                 1,
@@ -308,10 +308,10 @@ def main():
                     "id": tid,
                     "name": task["name"],
                     "pillow_tokens": p_toks,
-                    "strata_tokens": s_toks,
+                    "kalque_tokens": s_toks,
                     "token_reduction_x": round(p_toks / max(1, s_toks), 2),
                     "pillow_ms": round(pil_ms, 1),
-                    "strata_ms": round(strata_ms, 1),
+                    "kalque_ms": round(kalque_ms, 1),
                     "ovf_pct": lint["max_overflow_pct"],
                     "warnings": len(lint["warnings"]),
                     "rle_psd_kb": psd_kb,
@@ -321,10 +321,10 @@ def main():
 
     summary = {
         "version": "0.4.0",
-        "binary_kb": round(STRATA_BIN.stat().st_size / 1024.0, 1),
+        "binary_kb": round(KALQUE_BIN.stat().st_size / 1024.0, 1),
         "total_pillow_tokens": total_pil_toks,
-        "total_strata_tokens": total_strata_toks,
-        "mean_token_reduction_x": round(total_pil_toks / max(1, total_strata_toks), 2),
+        "total_kalque_tokens": total_kalque_toks,
+        "mean_token_reduction_x": round(total_pil_toks / max(1, total_kalque_toks), 2),
         "strict_pass_rate": f"{sum(1 for r in rows if r['ovf_pct'] == 0.0 and r['warnings'] == 0)}/{len(rows)}",
         "tasks": rows,
     }

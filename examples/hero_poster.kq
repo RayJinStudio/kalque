@@ -1,0 +1,41 @@
+# Kalque Showcase: Wet/Dry Smudge, Laplace Heal, Contour Rim-Light & Relational CJK Layout
+canvas(1200, 630, bg="#090d16", safe=48)
+
+_mixer   = brush(r=95, hard=0.15, spacing=0.14)
+_rim_pen = brush(r=7, hard=0.25, aspect=1.6, angle=32, spacing=0.22, jitter=0.03, seed=7)
+_soft    = brush(r=4, hard=0.2, spacing=0.18)
+
+# 1. Atmospheric backdrop painted & blended with Wet Smudge Mixer (flow > 0)
+backdrop = layer(1200, 630, fill="#090d16")
+  | stroke(spline([(620, 560), (830, 350), (1100, 130)]), brush=brush(r=165, hard=0.08, spacing=0.18), color="#1d4ed899")
+  | stroke(spline([(760, 580), (960, 410), (1140, 250)]), brush=brush(r=130, hard=0.10, spacing=0.18), color="#0284c788")
+  | smudge(spline([(640, 540), (860, 330), (1110, 150)]), brush=_mixer, rate=0.82, flow=0.30, color="#38bdf8", taper=(0.1, 0.35))
+  | blur(14)
+
+# 2. Procedural Studio Product Emblem: Blemish -> Laplace Heal -> Edge Softening -> Contour Rim-Light
+product_disc = ellipse(175, 175, fill="#1e293b")
+  | stroke_out(6, color="#334155")
+  # Simulate a bright dust/reflection defect at (215, 125), then seamlessly heal it via Laplace SOR
+  | stroke(line((212, 122), (218, 126)), brush=brush(r=7, hard=0.9), color="#ffffff")
+  | heal(at=(215, 124), from=(165, 124), r=16)
+  # Symmetric mandala light-ring detail inside the studio disc
+  | stroke(arc((183, 183), 118, -32, 32), brush=brush(r=4, hard=0.45, spacing=0.2), color="#38bdf866", taper=(0.25, 0.25), sym="mandala:6")
+  # Contour-following dry smudge & highlight dodge + specular rim stroke on top-left lit edge
+  | smudge(along_alpha(side="all", offset=-1), brush=_soft, rate=0.55, flow=0.0)
+  | dodge(along_alpha(side="top_left", offset=-8), r=16, range="highlights", exp=0.42)
+  | stroke(along_alpha(side="top_left", offset=-7), brush=_rim_pen, color="#bae6fd55", blend="screen", taper=(0.2, 0.25))
+  | place(at=anchor("right_safe"), dx=-44, dy=0)
+  | shadow(blur=32, dx=0, dy=18, color="#000000aa")
+
+# 3. Left-side CJK + English Relational Typography Stack (zero manual pixel Y math)
+badge = badge_pill("KALQUE v0.1 · PURE RUST ENGINE", bg="#38bdf824", fg="#38bdf8", stroke="#38bdf8", size=16, pad=(16, 8))
+  | place(at=anchor("top_left_safe"), dx=0, dy=28)
+
+title = text("无头图层合成，\n笔触像素级可控。", font="cjk", size=54, weight=700, color="#f8fafc", max_w=580, line_h=1.22)
+  | below(badge, gap=26, align="left")
+
+subtitle = text("64x64 写时复制瓦片 · 干湿双模涂抹 · 泊松无缝修复 · 4 工具 MCP", font="cjk", size=21, weight=500, color="#cbd5e1", max_w=580)
+  | below(title, gap=20, align="left")
+
+metrics = badge_pill("OVF = 0%   |   WCAG AAA   |   8BPS Layered PSD", bg="#0f172acc", fg="#94a3b8", stroke="#334155", size=15, pad=(14, 8))
+  | below(subtitle, gap=32, align="left")
