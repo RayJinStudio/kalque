@@ -134,7 +134,7 @@ pub fn audit_scene(scene: &CanvasScene) -> SceneLintReport {
         if !layer.visible || layer.is_helper {
             continue;
         }
-        let bbox = layer.canvas_bbox();
+        let bbox = layer.canvas_bbox_with_doc(st.width, st.height);
         let is_full_bg = bbox[2] >= cw - 4 && bbox[3] >= ch - 4 && matches!(layer.kind, LayerKind::Raster | LayerKind::Shape | LayerKind::Background);
 
         // OVF: count non-transparent pixels falling outside `[0..cw, 0..ch]`
@@ -252,11 +252,17 @@ pub fn audit_scene(scene: &CanvasScene) -> SceneLintReport {
             ));
         }
 
-        let active_styles = if st.effects_visible {
+        let mut active_styles = if st.effects_visible {
             layer.styles.active_effect_names()
         } else {
             Vec::new()
         };
+        if let LayerKind::Adjustment { ref spec } = layer.kind {
+            active_styles.insert(0, spec.summary_tag().to_string());
+        }
+        if layer.vector_mask.as_ref().is_some_and(|v| !v.disabled) {
+            active_styles.push("vmask".to_string());
+        }
         layer_audits.push(LayerAudit {
             name: layer.name.clone(),
             bbox,

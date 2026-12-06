@@ -2,6 +2,7 @@
 //! `lsct` groups, `iOpa` Fill Opacity, Image Resources `1037`/`1042`/`1049`, and `lfx2` ActionDescriptor Layer Styles),
 //! GIMP `.gbr`, and `.svg`.
 
+use crate::psd_adj_vec::{encode_adjustment_block, encode_vmsk_block};
 use crate::psd_fx::encode_lfx2_payload;
 use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::shapes::encode_gbr_v2_bytes;
@@ -239,6 +240,24 @@ fn append_lsct_tagged_block(extra: &mut Vec<u8>, group_type: u32, section_blend:
 }
 
 fn append_iopa_and_lfx2_blocks(extra: &mut Vec<u8>, layer: &Layer) {
+    if let LayerKind::Adjustment { ref spec } = layer.kind {
+        let (akey, mut apayload) = encode_adjustment_block(spec);
+        if apayload.len() % 4 != 0 {
+            let pad = 4 - (apayload.len() % 4);
+            apayload.resize(apayload.len() + pad, 0);
+        }
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(akey);
+        extra.extend_from_slice(&(apayload.len() as u32).to_be_bytes());
+        extra.extend_from_slice(&apayload);
+    }
+    if let Some(ref vm) = layer.vector_mask {
+        let vpayload = encode_vmsk_block(vm);
+        extra.extend_from_slice(b"8BIM");
+        extra.extend_from_slice(b"vmsk");
+        extra.extend_from_slice(&(vpayload.len() as u32).to_be_bytes());
+        extra.extend_from_slice(&vpayload);
+    }
     if (layer.fill_opacity - 1.0).abs() > 1e-4 {
         let fop_u8 = (layer.fill_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         extra.extend_from_slice(b"8BIM");
@@ -315,7 +334,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
     let layer_count = entries.len() as i16;
     layer_info.extend_from_slice(&(-layer_count).to_be_bytes());
 
-    let mut channel_blobs: Vec<[Vec<u8>; 4]> = Vec::with_capacity(entries.len());
+    let mut channel_blobs: Vec<Vec<Vec<u8>>> = Vec::with_capacity(entries.len());
 
     for entry in &entries {
         match entry {
@@ -346,7 +365,7 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
 
                 layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                 layer_info.extend_from_slice(&extra);
-                channel_blobs.push([empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
+                channel_blobs.push(vec![empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
             }
             PsdExportEntry::GroupStartHeader { layer, isolated } => {
                 let empty_ch = encode_psd_rle_channel(&[], 0, 0);
@@ -386,71 +405,141 @@ pub fn encode_psd_bytes(scene: &CanvasScene) -> Vec<u8> {
 
                 layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
                 layer_info.extend_from_slice(&extra);
-                channel_blobs.push([empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
+                channel_blobs.push(vec![empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch]);
             }
             PsdExportEntry::Leaf { layer, ox, oy } => {
-                let gx_base = layer.x + *ox;
-                let gy_base = layer.y + *oy;
-                let x0 = gx_base.clamp(0, cw as i32);
-                let y0 = gy_base.clamp(0, ch as i32);
-                let x1 = (gx_base + layer.surface.width as i32).clamp(x0, cw as i32);
-                let y1 = (gy_base + layer.surface.height as i32).clamp(y0, ch as i32);
-                let lw = (x1 - x0).max(0) as usize;
-                let lh = (y1 - y0).max(0) as usize;
+                if matches!(layer.kind, LayerKind::Adjustment { .. }) {
+                    // Adjustment layers have 0x0 pixel rect in PSD; optional `-2` user mask channel if `layer.surface` has tiles!
+                    let empty_ch = encode_psd_rle_channel(&[], 0, 0);
+                    let has_mask = layer.surface.allocated_tile_count() > 0;
+                    let mask_rle = if has_mask {
+                        let mw = cw as usize;
+                        let mh = ch as usize;
+                        let mut m_raw = Vec::with_capacity(mw * mh);
+                        for gy in 0..ch as i32 {
+                            for gx in 0..cw as i32 {
+                                let a = layer.surface.get(gx - (layer.x + *ox), gy - (layer.y + *oy)).0[3];
+                                m_raw.push((a.clamp(0.0, 1.0) * 255.0).round() as u8);
+                            }
+                        }
+                        Some(encode_psd_rle_channel(&m_raw, mw, mh))
+                    } else {
+                        None
+                    };
 
-                let mut r_raw = Vec::with_capacity(lw * lh);
-                let mut g_raw = Vec::with_capacity(lw * lh);
-                let mut b_raw = Vec::with_capacity(lw * lh);
-                let mut a_raw = Vec::with_capacity(lw * lh);
-                for gy in y0..y1 {
-                    for gx in x0..x1 {
-                        let srgb = layer
-                            .surface
-                            .get(gx - gx_base, gy - gy_base)
-                            .to_srgb8_dithered(gx as usize, gy as usize);
-                        r_raw.push(srgb.0[0]);
-                        g_raw.push(srgb.0[1]);
-                        b_raw.push(srgb.0[2]);
-                        a_raw.push(srgb.0[3]);
+                    layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                    layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                    layer_info.extend_from_slice(&0_i32.to_be_bytes());
+                    layer_info.extend_from_slice(&0_i32.to_be_bytes());
+
+                    let ch_cnt: u16 = if mask_rle.is_some() { 5 } else { 4 };
+                    layer_info.extend_from_slice(&ch_cnt.to_be_bytes());
+                    for ch_id in [0_i16, 1, 2, -1] {
+                        layer_info.extend_from_slice(&ch_id.to_be_bytes());
+                        layer_info.extend_from_slice(&(empty_ch.len() as u32).to_be_bytes());
                     }
+                    if let Some(ref mrle) = mask_rle {
+                        layer_info.extend_from_slice(&(-2_i16).to_be_bytes());
+                        layer_info.extend_from_slice(&(mrle.len() as u32).to_be_bytes());
+                    }
+
+                    layer_info.extend_from_slice(b"8BIM");
+                    layer_info.extend_from_slice(layer.blend_mode.psd_key());
+                    let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    layer_info.push(op_u8);
+                    layer_info.push(u8::from(layer.clip_to.is_some()));
+                    let flags: u8 = 0x18 | if layer.visible { 0 } else { 0x02 };
+                    layer_info.push(flags);
+                    layer_info.push(0);
+
+                    let mut extra = Vec::new();
+                    if mask_rle.is_some() {
+                        extra.extend_from_slice(&20_u32.to_be_bytes());
+                        extra.extend_from_slice(&0_i32.to_be_bytes());
+                        extra.extend_from_slice(&0_i32.to_be_bytes());
+                        extra.extend_from_slice(&(ch as i32).to_be_bytes());
+                        extra.extend_from_slice(&(cw as i32).to_be_bytes());
+                        extra.extend_from_slice(&[0_u8, 0, 0, 0]);
+                    } else {
+                        extra.extend_from_slice(&0_u32.to_be_bytes());
+                    }
+                    extra.extend_from_slice(&0_u32.to_be_bytes());
+                    append_pascal_name_padded4(&mut extra, &layer.name);
+                    append_luni_tagged_block(&mut extra, &layer.name);
+                    append_iopa_and_lfx2_blocks(&mut extra, layer);
+
+                    layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+                    layer_info.extend_from_slice(&extra);
+
+                    let mut planes = vec![empty_ch.clone(), empty_ch.clone(), empty_ch.clone(), empty_ch];
+                    if let Some(mrle) = mask_rle {
+                        planes.push(mrle);
+                    }
+                    channel_blobs.push(planes);
+                } else {
+                    let gx_base = layer.x + *ox;
+                    let gy_base = layer.y + *oy;
+                    let x0 = gx_base.clamp(0, cw as i32);
+                    let y0 = gy_base.clamp(0, ch as i32);
+                    let x1 = (gx_base + layer.surface.width as i32).clamp(x0, cw as i32);
+                    let y1 = (gy_base + layer.surface.height as i32).clamp(y0, ch as i32);
+                    let lw = (x1 - x0).max(0) as usize;
+                    let lh = (y1 - y0).max(0) as usize;
+
+                    let mut r_raw = Vec::with_capacity(lw * lh);
+                    let mut g_raw = Vec::with_capacity(lw * lh);
+                    let mut b_raw = Vec::with_capacity(lw * lh);
+                    let mut a_raw = Vec::with_capacity(lw * lh);
+                    for gy in y0..y1 {
+                        for gx in x0..x1 {
+                            let srgb = layer
+                                .surface
+                                .get(gx - gx_base, gy - gy_base)
+                                .to_srgb8_dithered(gx as usize, gy as usize);
+                            r_raw.push(srgb.0[0]);
+                            g_raw.push(srgb.0[1]);
+                            b_raw.push(srgb.0[2]);
+                            a_raw.push(srgb.0[3]);
+                        }
+                    }
+
+                    let r_rle = encode_psd_rle_channel(&r_raw, lw, lh);
+                    let g_rle = encode_psd_rle_channel(&g_raw, lw, lh);
+                    let b_rle = encode_psd_rle_channel(&b_raw, lw, lh);
+                    let a_rle = encode_psd_rle_channel(&a_raw, lw, lh);
+
+                    layer_info.extend_from_slice(&y0.to_be_bytes());
+                    layer_info.extend_from_slice(&x0.to_be_bytes());
+                    layer_info.extend_from_slice(&y1.to_be_bytes());
+                    layer_info.extend_from_slice(&x1.to_be_bytes());
+
+                    layer_info.extend_from_slice(&4_u16.to_be_bytes());
+                    for (ch_id, blob) in [(0_i16, &r_rle), (1, &g_rle), (2, &b_rle), (-1, &a_rle)] {
+                        layer_info.extend_from_slice(&ch_id.to_be_bytes());
+                        layer_info.extend_from_slice(&(blob.len() as u32).to_be_bytes());
+                    }
+
+                    layer_info.extend_from_slice(b"8BIM");
+                    layer_info.extend_from_slice(layer.blend_mode.psd_key());
+                    let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    layer_info.push(op_u8);
+                    layer_info.push(u8::from(layer.clip_to.is_some()));
+                    let flags: u8 = if layer.visible { 0 } else { 0x02 };
+                    layer_info.push(flags);
+                    layer_info.push(0);
+
+                    let mut extra = Vec::new();
+                    extra.extend_from_slice(&0_u32.to_be_bytes());
+                    extra.extend_from_slice(&0_u32.to_be_bytes());
+                    append_pascal_name_padded4(&mut extra, &layer.name);
+                    append_luni_tagged_block(&mut extra, &layer.name);
+                    append_iopa_and_lfx2_blocks(&mut extra, layer);
+
+                    layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
+                    layer_info.extend_from_slice(&extra);
+
+                    channel_blobs.push(vec![r_rle, g_rle, b_rle, a_rle]);
                 }
-
-                let r_rle = encode_psd_rle_channel(&r_raw, lw, lh);
-                let g_rle = encode_psd_rle_channel(&g_raw, lw, lh);
-                let b_rle = encode_psd_rle_channel(&b_raw, lw, lh);
-                let a_rle = encode_psd_rle_channel(&a_raw, lw, lh);
-
-                layer_info.extend_from_slice(&y0.to_be_bytes());
-                layer_info.extend_from_slice(&x0.to_be_bytes());
-                layer_info.extend_from_slice(&y1.to_be_bytes());
-                layer_info.extend_from_slice(&x1.to_be_bytes());
-
-                layer_info.extend_from_slice(&4_u16.to_be_bytes());
-                for (ch_id, blob) in [(0_i16, &r_rle), (1, &g_rle), (2, &b_rle), (-1, &a_rle)] {
-                    layer_info.extend_from_slice(&ch_id.to_be_bytes());
-                    layer_info.extend_from_slice(&(blob.len() as u32).to_be_bytes());
-                }
-
-                layer_info.extend_from_slice(b"8BIM");
-                layer_info.extend_from_slice(layer.blend_mode.psd_key());
-                let op_u8 = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-                layer_info.push(op_u8);
-                layer_info.push(u8::from(layer.clip_to.is_some()));
-                let flags: u8 = if layer.visible { 0 } else { 0x02 };
-                layer_info.push(flags);
-                layer_info.push(0);
-
-                let mut extra = Vec::new();
-                extra.extend_from_slice(&0_u32.to_be_bytes());
-                extra.extend_from_slice(&0_u32.to_be_bytes());
-                append_pascal_name_padded4(&mut extra, &layer.name);
-                append_luni_tagged_block(&mut extra, &layer.name);
-                append_iopa_and_lfx2_blocks(&mut extra, layer);
-
-                layer_info.extend_from_slice(&(extra.len() as u32).to_be_bytes());
-                layer_info.extend_from_slice(&extra);
-
-                channel_blobs.push([r_rle, g_rle, b_rle, a_rle]);
             }
         }
     }

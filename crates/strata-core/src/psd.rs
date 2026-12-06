@@ -22,9 +22,14 @@
 use crate::color::{cielab_to_linear_rgb, BlendMode, PremulRgba};
 use crate::export::packbits_decode_row;
 use crate::paint::PaintTelemetry;
+use crate::psd_adj_vec::{
+    parse_blnc_block, parse_curv_block, parse_hue_block, parse_levl_block, parse_vmsk_block,
+    parse_vscg_block, parse_vstk_block, vector_mask_pixel_bbox, AdjustmentSpec, PsdVectorMask,
+    PsdVectorStrokeSettings,
+};
 use crate::psd_fx::{
     parse_gdfl_fill_block, parse_lfx2_block, parse_lrfx_block, parse_soco_fill_block,
-    render_gradient_fill_surface, GradientOverlayStyle, LayerStyles,
+    render_gradient_fill_surface, GradientOverlayStyle, LayerStyles, StyleFill,
 };
 use crate::scene::{CanvasScene, Layer, LayerKind};
 use crate::tile::TileSurface;
@@ -351,6 +356,10 @@ struct RawLayerRecord {
     modern_styles: Option<LayerStyles>,
     fill_solid: Option<PremulRgba>,
     fill_grad: Option<GradientOverlayStyle>,
+    adjustment: Option<AdjustmentSpec>,
+    vector_mask: Option<PsdVectorMask>,
+    vec_fill: Option<StyleFill>,
+    vec_stroke: Option<PsdVectorStrokeSettings>,
 }
 
 struct DecodedPlane {
@@ -427,6 +436,7 @@ pub fn import_psd_into_scene(
                 visible: true,
                 is_helper: false,
                 clip_to: None,
+                vector_mask: None,
                 styles: LayerStyles::default(),
                 telemetry: PaintTelemetry::default(),
             }]
@@ -465,6 +475,7 @@ pub fn import_psd_into_scene(
                 visible: false,
                 is_helper: true,
                 clip_to: None,
+                vector_mask: None,
                 styles: LayerStyles::default(),
                 telemetry: PaintTelemetry::default(),
             });
@@ -880,6 +891,10 @@ fn parse_layer_info_stream(
         let mut modern_styles: Option<LayerStyles> = None;
         let mut fill_solid: Option<PremulRgba> = None;
         let mut fill_grad: Option<GradientOverlayStyle> = None;
+        let mut adjustment: Option<AdjustmentSpec> = None;
+        let mut vector_mask: Option<PsdVectorMask> = None;
+        let mut vec_fill: Option<StyleFill> = None;
+        let mut vec_stroke: Option<PsdVectorStrokeSettings> = None;
 
         while cur.pos + 12 <= extra_end {
             let r_sig = cur.read_fourcc()?;
@@ -951,6 +966,70 @@ fn parse_layer_info_stream(
                         fill_grad = Some(grad);
                     }
                 }
+                b"levl" if r_len >= 42 => {
+                    if let Ok(lv) = parse_levl_block(block_slice) {
+                        adjustment = Some(AdjustmentSpec::Levels(lv));
+                    }
+                }
+                b"curv" if r_len >= 7 => {
+                    if let Ok(cv) = parse_curv_block(block_slice) {
+                        adjustment = Some(AdjustmentSpec::Curves(cv));
+                    }
+                }
+                b"hue2" if r_len >= 16 => {
+                    if let Ok(hs) = parse_hue_block(block_slice, true) {
+                        adjustment = Some(AdjustmentSpec::HueSaturation(hs));
+                    }
+                }
+                b"hue " if r_len >= 16 => {
+                    if let Ok(hs) = parse_hue_block(block_slice, false) {
+                        adjustment = Some(AdjustmentSpec::HueSaturation(hs));
+                    }
+                }
+                b"blnc" if r_len >= 20 => {
+                    if let Ok(bl) = parse_blnc_block(block_slice) {
+                        adjustment = Some(AdjustmentSpec::ColorBalance(bl));
+                    }
+                }
+                b"brit" if r_len >= 6 => {
+                    let b_raw = i16::from_be_bytes([block_slice[2], block_slice[3]]);
+                    let c_raw = i16::from_be_bytes([block_slice[4], block_slice[5]]);
+                    adjustment = Some(AdjustmentSpec::BrightnessContrast {
+                        brightness: (f32::from(b_raw) / 128.0).clamp(-1.0, 1.0),
+                        contrast: (f32::from(c_raw) / 128.0).clamp(-1.0, 1.0),
+                    });
+                }
+                b"nvrt" => {
+                    adjustment = Some(AdjustmentSpec::Invert);
+                }
+                b"post" if r_len >= 2 => {
+                    let lv = u16::from_be_bytes([block_slice[0], block_slice[1]]).max(2);
+                    adjustment = Some(AdjustmentSpec::Posterize { levels: lv });
+                }
+                b"thrs" if r_len >= 2 => {
+                    let lv = u16::from_be_bytes([block_slice[0], block_slice[1]]).min(255) as u8;
+                    adjustment = Some(AdjustmentSpec::Threshold { level: lv });
+                }
+                b"vmsk" if r_len >= 8 && vector_mask.is_none() => {
+                    if let Ok(vm) = parse_vmsk_block(block_slice) {
+                        vector_mask = Some(vm);
+                    }
+                }
+                b"vsms" if r_len >= 8 => {
+                    if let Ok(vm) = parse_vmsk_block(block_slice) {
+                        vector_mask = Some(vm);
+                    }
+                }
+                b"vscg" if r_len >= 8 => {
+                    if let Ok(vf) = parse_vscg_block(block_slice) {
+                        vec_fill = Some(vf);
+                    }
+                }
+                b"vstk" if r_len >= 4 => {
+                    if let Ok(vs) = parse_vstk_block(block_slice) {
+                        vec_stroke = Some(vs);
+                    }
+                }
                 _ => {}
             }
 
@@ -988,6 +1067,10 @@ fn parse_layer_info_stream(
             modern_styles,
             fill_solid,
             fill_grad,
+            adjustment,
+            vector_mask,
+            vec_fill,
+            vec_stroke,
         });
     }
 
@@ -1043,17 +1126,15 @@ fn parse_layer_info_stream(
         }
 
         // GIMP `psd-load.c` lines 3301–3305: prefer modern `lfx2` ActionDescriptor effects over legacy `lrFX`!
-        let resolved_styles = rec
+        let mut resolved_styles = rec
             .modern_styles
             .clone()
             .or_else(|| rec.legacy_styles.clone())
             .unwrap_or_default();
 
         if rec.group_type == 3 {
-            // `</Layer group>` bounding section divider starts a group from the bottom!
             group_stack.push(Vec::new());
         } else if rec.group_type == 1 || rec.group_type == 2 {
-            // Open/Closed folder header closes the current group and assigns its metadata + LayerStyles!
             let raw_children = if group_stack.len() > 1 {
                 group_stack.pop().unwrap_or_default()
             } else {
@@ -1074,14 +1155,117 @@ fn parse_layer_info_stream(
                 visible: rec.visible,
                 is_helper: false,
                 clip_to: None,
+                vector_mask: rec.vector_mask.clone(),
                 styles: resolved_styles,
                 telemetry: PaintTelemetry::default(),
             };
             if let Some(parent) = group_stack.last_mut() {
                 parent.push((group_layer, rec.clipping == 1));
             }
+        } else if let Some(ref adj_spec) = rec.adjustment {
+            // Non-destructive Adjustment Layer (`levl` / `curv` / `hue2` / `blnc` / `brit` / `nvrt` / `post` / `thrs`)
+            let has_user_mask_plane = decoded_planes.iter().any(|p| p.id == -2) && !rec.mask.disabled;
+            let mask_surf = if has_user_mask_plane {
+                let mut m = TileSurface::new_filled(
+                    doc_cols.max(1),
+                    doc_rows.max(1),
+                    PremulRgba([1.0, 1.0, 1.0, 1.0]),
+                );
+                apply_user_layer_mask(&mut m, 0, 0, rec, &decoded_planes);
+                m
+            } else {
+                TileSurface::new(1, 1)
+            };
+            let (blend_mode, _) = parse_psd_blend_key(&rec.blend_key);
+            let adj_layer = Layer {
+                name: rec.name.clone(),
+                kind: LayerKind::Adjustment { spec: adj_spec.clone() },
+                surface: mask_surf,
+                x: 0,
+                y: 0,
+                opacity: f32::from(rec.opacity) / 255.0,
+                fill_opacity: rec.fill_opacity,
+                blend_mode,
+                visible: rec.visible,
+                is_helper: false,
+                clip_to: None,
+                vector_mask: rec.vector_mask.clone(),
+                styles: resolved_styles,
+                telemetry: PaintTelemetry::default(),
+            };
+            if let Some(parent) = group_stack.last_mut() {
+                parent.push((adj_layer, rec.clipping == 1));
+            }
+        } else if rec.vector_mask.is_some()
+            && (rec.vec_fill.is_some() || rec.vec_stroke.is_some() || rec.fill_solid.is_some() || rec.fill_grad.is_some())
+        {
+            // Vector Shape Layer (`vmsk`/`vsms` + `vscg`/`vstk` or `SoCo`/`GdFl`)!
+            let vm = rec.vector_mask.as_ref().unwrap();
+            let [vx, vy, vw, vh] = vector_mask_pixel_bbox(vm, doc_cols, doc_rows);
+            let fill_enabled = rec.vec_stroke.as_ref().map_or(true, |vs| vs.fill_enabled);
+            if let Some(ref vs) = rec.vec_stroke {
+                if let Some(ref st) = vs.stroke {
+                    resolved_styles.strokes.push(st.clone());
+                }
+            }
+            let effective_fill_op = if fill_enabled { rec.fill_opacity } else { 0.0 };
+            let mut surf = if let Some(ref vf) = rec.vec_fill {
+                match vf {
+                    StyleFill::Solid(col) => TileSurface::new_filled(vw.max(1) as u32, vh.max(1) as u32, *col),
+                    StyleFill::Gradient {
+                        stops,
+                        kind,
+                        angle_deg,
+                        scale_pct,
+                        reverse,
+                        offset_pct,
+                    } => render_gradient_fill_surface(
+                        vw.max(1) as u32,
+                        vh.max(1) as u32,
+                        &GradientOverlayStyle {
+                            enabled: true,
+                            blend_mode: BlendMode::Normal,
+                            opacity: 1.0,
+                            stops: stops.clone(),
+                            kind: *kind,
+                            angle_deg: *angle_deg,
+                            scale_pct: *scale_pct,
+                            reverse: *reverse,
+                            offset_pct: *offset_pct,
+                        },
+                    ),
+                }
+            } else if let Some(solid_col) = rec.fill_solid {
+                TileSurface::new_filled(vw.max(1) as u32, vh.max(1) as u32, solid_col)
+            } else if let Some(ref grad_spec) = rec.fill_grad {
+                render_gradient_fill_surface(vw.max(1) as u32, vh.max(1) as u32, grad_spec)
+            } else {
+                TileSurface::new_filled(vw.max(1) as u32, vh.max(1) as u32, PremulRgba([1.0, 1.0, 1.0, 1.0]))
+            };
+            apply_user_layer_mask(&mut surf, vx, vy, rec, &decoded_planes);
+
+            let (blend_mode, _) = parse_psd_blend_key(&rec.blend_key);
+            let vlayer = Layer {
+                name: rec.name.clone(),
+                kind: LayerKind::Shape,
+                surface: surf,
+                x: vx,
+                y: vy,
+                opacity: f32::from(rec.opacity) / 255.0,
+                fill_opacity: effective_fill_op,
+                blend_mode,
+                visible: rec.visible,
+                is_helper: false,
+                clip_to: None,
+                vector_mask: rec.vector_mask.clone(),
+                styles: resolved_styles,
+                telemetry: PaintTelemetry::default(),
+            };
+            if let Some(parent) = group_stack.last_mut() {
+                parent.push((vlayer, rec.clipping == 1));
+            }
         } else {
-            // Standard Raster / Shape / `SoCo` Solid Fill / `GdFl` Gradient Fill Layer
+            // Standard Raster / `SoCo` / `GdFl` Layer (with optional `vmsk`/`vsms` Vector Mask!)
             let (surf, final_x, final_y) = if let Some(solid_col) = rec.fill_solid {
                 let (fx_x, fx_y, fw, fh) = resolve_fill_layer_bounds(rec, lw, lh, doc_cols, doc_rows);
                 let mut s = TileSurface::new_filled(fw.max(1) as u32, fh.max(1) as u32, solid_col);
@@ -1115,6 +1299,7 @@ fn parse_layer_info_stream(
                 visible: rec.visible,
                 is_helper: false,
                 clip_to: None,
+                vector_mask: rec.vector_mask.clone(),
                 styles: resolved_styles,
                 telemetry: PaintTelemetry::default(),
             };

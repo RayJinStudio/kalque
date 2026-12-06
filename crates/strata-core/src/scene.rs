@@ -1,8 +1,13 @@
 //! Scene state, Layer Groups, Non-Destructive Clipping Masks (`clip_to`), Photoshop Layer Styles (`styles` + `fill_opacity`),
+//! Non-Destructive Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`), Bezier Vector Masks (`vmsk`/`vsms`),
 //! relational anchors, and CoW (`tx`) history.
 
 use crate::color::{BlendMode, PremulRgba, Srgb8};
 use crate::paint::PaintTelemetry;
+use crate::psd_adj_vec::{
+    apply_adjustment_onto_surface, rasterize_vector_mask_window, vector_mask_pixel_bbox,
+    AdjustmentSpec, PsdVectorMask,
+};
 use crate::psd_fx::{composite_styled_layer_onto, render_styled_standalone, LayerStyles};
 use crate::tile::TileSurface;
 use std::collections::BTreeMap;
@@ -14,6 +19,7 @@ pub enum LayerKind {
     Shape,
     Text { text: String, lines: usize, font_size: f32 },
     Badge { text: String },
+    Adjustment { spec: AdjustmentSpec },
     Group {
         children: Vec<Layer>,
         isolated: bool,
@@ -35,29 +41,72 @@ pub struct Layer {
     pub is_helper: bool,
     /// Optional non-destructive Clipping Mask base layer name (`layer | clip_to(base)`).
     pub clip_to: Option<String>,
+    /// Optional non-destructive Photoshop Bezier Vector Mask (`"vmsk"` / `"vsms"`).
+    pub vector_mask: Option<PsdVectorMask>,
     /// Non-destructive Photoshop Layer Styles (`lrFX` / `lfx2` / `Strata-Pipe` `fx_*`).
     pub styles: LayerStyles,
     pub telemetry: PaintTelemetry,
 }
 
 impl Layer {
-    /// Tight bounding box `[x, y, w, h]` in canvas coordinates (including active outer Layer Styles).
+    /// Tight bounding box `[x, y, w, h]` in canvas coordinates (including active outer Layer Styles & Vector Masks).
     pub fn canvas_bbox(&self) -> [i32; 4] {
-        let mut base = if self.surface.allocated_tile_count() == 0 {
-            if let LayerKind::Group { ref children, .. } = self.kind {
+        self.canvas_bbox_with_doc(1200, 630)
+    }
+
+    pub fn canvas_bbox_with_doc(&self, doc_w: u32, doc_h: u32) -> [i32; 4] {
+        let mut base = match &self.kind {
+            LayerKind::Adjustment { .. } => {
+                if let Some(ref vm) = self.vector_mask {
+                    if !vm.disabled {
+                        vector_mask_pixel_bbox(vm, doc_w, doc_h)
+                    } else if self.surface.allocated_tile_count() > 0 {
+                        if let Some([lx, ly, lw, lh]) = self.surface.content_bbox(0.01) {
+                            [self.x + lx, self.y + ly, lw, lh]
+                        } else {
+                            [0, 0, doc_w as i32, doc_h as i32]
+                        }
+                    } else {
+                        [0, 0, doc_w as i32, doc_h as i32]
+                    }
+                } else if self.surface.allocated_tile_count() > 0 {
+                    if let Some([lx, ly, lw, lh]) = self.surface.content_bbox(0.01) {
+                        [self.x + lx, self.y + ly, lw, lh]
+                    } else {
+                        [0, 0, doc_w as i32, doc_h as i32]
+                    }
+                } else {
+                    [0, 0, doc_w as i32, doc_h as i32]
+                }
+            }
+            LayerKind::Group { children, .. } if self.surface.allocated_tile_count() == 0 => {
                 if let Some(gb) = union_children_bbox(children) {
                     [gb[0] + self.x, gb[1] + self.y, gb[2], gb[3]]
                 } else {
                     [self.x, self.y, self.surface.width as i32, self.surface.height as i32]
                 }
-            } else {
-                [self.x, self.y, self.surface.width as i32, self.surface.height as i32]
             }
-        } else if let Some([lx, ly, lw, lh]) = self.surface.content_bbox(0.01) {
-            [self.x + lx, self.y + ly, lw, lh]
-        } else {
-            [self.x, self.y, self.surface.width as i32, self.surface.height as i32]
+            _ => {
+                if let Some([lx, ly, lw, lh]) = self.surface.content_bbox(0.01) {
+                    [self.x + lx, self.y + ly, lw, lh]
+                } else {
+                    [self.x, self.y, self.surface.width as i32, self.surface.height as i32]
+                }
+            }
         };
+
+        if let Some(ref vm) = self.vector_mask {
+            if !vm.disabled && !matches!(self.kind, LayerKind::Adjustment { .. }) {
+                let vb = vector_mask_pixel_bbox(vm, doc_w, doc_h);
+                let ix0 = base[0].max(vb[0]);
+                let iy0 = base[1].max(vb[1]);
+                let ix1 = (base[0] + base[2]).min(vb[0] + vb[2]);
+                let iy1 = (base[1] + base[3]).min(vb[1] + vb[3]);
+                if ix1 > ix0 && iy1 > iy0 {
+                    base = [ix0, iy0, ix1 - ix0, iy1 - iy0];
+                }
+            }
+        }
 
         if self.styles.has_active_effects() {
             let [ml, mt, mr, mb] = self.styles.outer_bounds_margin(120.0);
@@ -69,35 +118,77 @@ impl Layer {
         base
     }
 
-    /// Translate layer (and if a pass-through group, translate via group offset).
+    /// Translate layer (and if a vector mask is linked `!not_linked`, translate its normalized knots when canvas dims are known).
     pub fn translate(&mut self, dx: i32, dy: i32) {
         self.x += dx;
         self.y += dy;
     }
 
-    /// Bake `fill_opacity` and `styles` directly into `self.surface` and reset them to identity.
+    pub fn translate_on_canvas(&mut self, dx: i32, dy: i32, doc_w: u32, doc_h: u32) {
+        self.x += dx;
+        self.y += dy;
+        if let Some(ref mut vm) = self.vector_mask {
+            if !vm.not_linked && doc_w > 0 && doc_h > 0 {
+                let ndx = f64::from(dx) / f64::from(doc_w);
+                let ndy = f64::from(dy) / f64::from(doc_h);
+                for sp in &mut vm.subpaths {
+                    for k in &mut sp.knots {
+                        k.in_ctrl.0 += ndx;
+                        k.in_ctrl.1 += ndy;
+                        k.anchor.0 += ndx;
+                        k.anchor.1 += ndy;
+                        k.out_ctrl.0 += ndx;
+                        k.out_ctrl.1 += ndy;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bake `fill_opacity`, `vector_mask`, and `styles` directly into `self.surface` and reset them to identity.
     pub fn bake_styles(&mut self, global_light_angle: f32, global_light_altitude: f32) {
-        if !self.styles.has_active_effects() && (self.fill_opacity - 1.0).abs() < 1e-5 {
+        self.bake_styles_with_doc(1200, 630, global_light_angle, global_light_altitude);
+    }
+
+    pub fn bake_styles_with_doc(
+        &mut self,
+        doc_w: u32,
+        doc_h: u32,
+        global_light_angle: f32,
+        global_light_altitude: f32,
+    ) {
+        let has_vm = self.vector_mask.as_ref().is_some_and(|v| !v.disabled);
+        if !has_vm && !self.styles.has_active_effects() && (self.fill_opacity - 1.0).abs() < 1e-5 {
             return;
         }
-        CanvasScene::bake_group_surface_with_env(self, global_light_angle, global_light_altitude, true);
+        let env = StyleEnv {
+            doc_w,
+            doc_h,
+            global_angle: global_light_angle,
+            global_altitude: global_light_altitude,
+            effects_visible: true,
+        };
+        let (raw_masked, rx, ry) = materialize_raw_layer_surface(self, env);
         let (baked, dx, dy) = render_styled_standalone(
-            &self.surface,
+            &raw_masked,
             self.fill_opacity,
             &self.styles,
             global_light_angle,
             global_light_altitude,
         );
+        let shift_x = (rx + dx) - self.x;
+        let shift_y = (ry + dy) - self.y;
         for ch in &mut self.telemetry.spine_preview {
             for pt in ch {
-                pt.0 -= dx as f32;
-                pt.1 -= dy as f32;
+                pt.0 -= shift_x as f32;
+                pt.1 -= shift_y as f32;
             }
         }
         self.surface = baked;
-        self.x += dx;
-        self.y += dy;
+        self.x = rx + dx;
+        self.y = ry + dy;
         self.fill_opacity = 1.0;
+        self.vector_mask = None;
         self.styles = LayerStyles::default();
     }
 }
@@ -109,7 +200,7 @@ pub fn union_children_bbox(children: &[Layer]) -> Option<[i32; 4]> {
     let mut max_y = i32::MIN;
     let mut any = false;
     for ch in children {
-        if !ch.visible {
+        if !ch.visible || matches!(ch.kind, LayerKind::Adjustment { .. }) {
             continue;
         }
         let [bx, by, bw, bh] = ch.canvas_bbox();
@@ -128,6 +219,8 @@ pub fn union_children_bbox(children: &[Layer]) -> Option<[i32; 4]> {
 
 #[derive(Debug, Clone, Copy)]
 struct StyleEnv {
+    doc_w: u32,
+    doc_h: u32,
     global_angle: f32,
     global_altitude: f32,
     effects_visible: bool,
@@ -136,6 +229,8 @@ struct StyleEnv {
 impl Default for StyleEnv {
     fn default() -> Self {
         Self {
+            doc_w: 1200,
+            doc_h: 630,
             global_angle: 120.0,
             global_altitude: 30.0,
             effects_visible: true,
@@ -143,9 +238,74 @@ impl Default for StyleEnv {
     }
 }
 
-/// Flatten a slice of sibling layers onto `dst`, honoring `clip_to` Clipping Masks, `Group` semantics, and Photoshop `LayerStyles`!
+/// Flatten a slice of sibling layers onto `dst`, honoring `clip_to` Clipping Masks, `Group` semantics,
+/// non-destructive `Adjustment` layers (`levl`/`curv`/`hue2`/`blnc`), `vmsk` Vector Masks, and `LayerStyles`!
 pub fn composite_layer_list(dst: &mut TileSurface, layers: &[Layer], offset_x: i32, offset_y: i32) {
-    composite_layer_list_with_env(dst, layers, offset_x, offset_y, StyleEnv::default());
+    let env = StyleEnv {
+        doc_w: dst.width,
+        doc_h: dst.height,
+        ..Default::default()
+    };
+    composite_layer_list_with_env(dst, layers, offset_x, offset_y, env);
+}
+
+/// Build an adjustment layer's combined alpha mask `(TileSurface, x_on_dst, y_on_dst)` when either a `-2` user mask
+/// (`layer.surface` with `allocated_tile_count() > 0`) OR a `vmsk` `vector_mask` is active.
+/// Returns `None` if the adjustment layer applies unmasked across the entire target buffer!
+fn build_adjustment_mask(
+    layer: &Layer,
+    target_w: u32,
+    target_h: u32,
+    offset_x: i32,
+    offset_y: i32,
+    env: StyleEnv,
+) -> Option<(TileSurface, i32, i32)> {
+    let has_user_mask = layer.surface.allocated_tile_count() > 0 || (layer.surface.width > 1 && layer.surface.height > 1);
+    let has_vec_mask = layer.vector_mask.as_ref().is_some_and(|v| !v.disabled);
+    if !has_user_mask && !has_vec_mask {
+        return None;
+    }
+
+    let tw = target_w.max(1) as usize;
+    let th = target_h.max(1) as usize;
+    let mut mask = TileSurface::new(target_w.max(1), target_h.max(1));
+
+    let vec_cov = if let Some(ref vm) = layer.vector_mask {
+        if !vm.disabled {
+            // `dst` pixel `(x, y)` corresponds to document pixel `(x - offset_x, y - offset_y)`!
+            Some(rasterize_vector_mask_window(
+                vm,
+                env.doc_w,
+                env.doc_h,
+                -offset_x,
+                -offset_y,
+                tw,
+                th,
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    for y in 0..th {
+        for x in 0..tw {
+            let mut a = 1.0_f32;
+            if has_user_mask {
+                let lx = x as i32 - (layer.x + offset_x);
+                let ly = y as i32 - (layer.y + offset_y);
+                a *= layer.surface.get(lx, ly).0[3].clamp(0.0, 1.0);
+            }
+            if let Some(ref vc) = vec_cov {
+                a *= vc[y * tw + x].clamp(0.0, 1.0);
+            }
+            if a > 1e-6 {
+                mask.set(x as i32, y as i32, PremulRgba([a, a, a, a]));
+            }
+        }
+    }
+    Some((mask, 0, 0))
 }
 
 fn composite_layer_list_with_env(
@@ -172,6 +332,18 @@ fn composite_layer_list_with_env(
             continue;
         }
 
+        // Unclipped Adjustment Layer: non-destructively grades `dst` (either canvas backdrop or isolated group buffer)!
+        if let LayerKind::Adjustment { ref spec } = base.kind {
+            let eff_op = (base.opacity * base.fill_opacity).clamp(0.0, 1.0);
+            if eff_op > 1e-6 {
+                let mask_opt = build_adjustment_mask(base, dst.width, dst.height, offset_x, offset_y, env);
+                let mask_ref = mask_opt.as_ref().map(|(s, mx, my)| (s, *mx, *my));
+                apply_adjustment_onto_surface(dst, spec, mask_ref, eff_op, base.blend_mode);
+            }
+            i += 1;
+            continue;
+        }
+
         // Collect contiguous subsequent layers that `clip_to` this `base` layer (by name or `@prev`)
         let mut clipped_followers: Vec<&Layer> = Vec::new();
         let mut j = i + 1;
@@ -193,8 +365,8 @@ fn composite_layer_list_with_env(
             composite_single_layer(dst, base, offset_x, offset_y, env);
             i += 1;
         } else {
-            // Render `base` raw silhouette, composite all `clipped_followers` onto interior fill (locked to `base_surf` alpha),
-            // and if `base` has `LayerStyles`, wrap `base.styles` cleanly around `base_surf`!
+            // Render `base` raw silhouette (including `base.vector_mask`), composite all `clipped_followers`
+            // (including clipped Adjustment Layers!) onto `unit`, and wrap `base.styles` cleanly around `base_surf`!
             let (base_surf, bx, by) = materialize_raw_layer_surface(base, env);
             let mut unit = if (base.fill_opacity - 1.0).abs() < 1e-5 {
                 base_surf.clone()
@@ -215,10 +387,21 @@ fn composite_layer_list_with_env(
             };
 
             for cl in clipped_followers {
-                let (cl_surf, cx, cy) = materialize_styled_layer_surface(cl, env);
-                let rel_x = cx - bx;
-                let rel_y = cy - by;
-                composite_src_atop(&mut unit, &base_surf, &cl_surf, rel_x, rel_y, cl.blend_mode, cl.opacity);
+                if let LayerKind::Adjustment { ref spec } = cl.kind {
+                    // Clipped Adjustment Layer: grades `unit` strictly inside `base_surf`!
+                    let eff_op = (cl.opacity * cl.fill_opacity).clamp(0.0, 1.0);
+                    if eff_op > 1e-6 {
+                        // `unit` pixel `(ux, uy)` is at document `(bx + ux, by + uy)`, so `offset` relative to doc is `(-bx, -by)`!
+                        let mask_opt = build_adjustment_mask(cl, unit.width, unit.height, -bx, -by, env);
+                        let mask_ref = mask_opt.as_ref().map(|(s, mx, my)| (s, *mx, *my));
+                        apply_adjustment_onto_surface(&mut unit, spec, mask_ref, eff_op, cl.blend_mode);
+                    }
+                } else {
+                    let (cl_surf, cx, cy) = materialize_styled_layer_surface(cl, env);
+                    let rel_x = cx - bx;
+                    let rel_y = cy - by;
+                    composite_src_atop(&mut unit, &base_surf, &cl_surf, rel_x, rel_y, cl.blend_mode, cl.opacity);
+                }
             }
 
             let has_fx = env.effects_visible && base.styles.has_active_effects();
@@ -229,7 +412,7 @@ fn composite_layer_list_with_env(
                     Some(&unit),
                     bx + offset_x,
                     by + offset_y,
-                    1.0, // `unit` already applied `base.fill_opacity` before `clipped_followers`
+                    1.0,
                     base.opacity,
                     base.blend_mode,
                     &base.styles,
@@ -244,23 +427,54 @@ fn composite_layer_list_with_env(
     }
 }
 
-/// Materialize a layer's unstyled silhouette/fill `(TileSurface, x, y)`.
+/// Materialize a layer's unstyled silhouette/fill `(TileSurface, x_doc, y_doc)` with `vector_mask` applied!
 fn materialize_raw_layer_surface(layer: &Layer, env: StyleEnv) -> (TileSurface, i32, i32) {
-    match &layer.kind {
+    let (mut surf, rx, ry) = match &layer.kind {
         LayerKind::Group { children, .. } if layer.surface.allocated_tile_count() == 0 => {
-            if let Some([gx, gy, gw, gh]) = union_children_bbox(children) {
+            let has_adj_child = children.iter().any(|c| c.visible && matches!(c.kind, LayerKind::Adjustment { .. }));
+            let bbox_opt = union_children_bbox(children).or_else(|| {
+                if has_adj_child {
+                    Some([0, 0, env.doc_w as i32, env.doc_h as i32])
+                } else {
+                    None
+                }
+            });
+            if let Some([gx, gy, gw, gh]) = bbox_opt {
                 let mut sub = TileSurface::new(gw.max(1) as u32, gh.max(1) as u32);
-                composite_layer_list_with_env(&mut sub, children, -gx, -gy, env);
+                composite_layer_list_with_env(&mut sub, children, -(gx + layer.x), -(gy + layer.y), env);
                 (sub, gx + layer.x, gy + layer.y)
             } else {
                 (TileSurface::new(1, 1), layer.x, layer.y)
             }
         }
         _ => (layer.surface.clone(), layer.x, layer.y),
+    };
+
+    if let Some(ref vm) = layer.vector_mask {
+        if !vm.disabled && surf.width > 0 && surf.height > 0 {
+            let w = surf.width as usize;
+            let h = surf.height as usize;
+            let cov = rasterize_vector_mask_window(vm, env.doc_w, env.doc_h, rx, ry, w, h);
+            let mut masked = TileSurface::new(surf.width, surf.height);
+            for y in 0..h {
+                for x in 0..w {
+                    let c = cov[y * w + x].clamp(0.0, 1.0);
+                    if c > 1e-6 {
+                        let px = surf.get(x as i32, y as i32);
+                        if px.0[3] > 1e-6 {
+                            masked.set(x as i32, y as i32, px.scale_alpha(c));
+                        }
+                    }
+                }
+            }
+            surf = masked;
+        }
     }
+
+    (surf, rx, ry)
 }
 
-/// Materialize a layer including its own `fill_opacity` & `LayerStyles` into `(TileSurface, x, y)`.
+/// Materialize a layer including its `vector_mask`, `fill_opacity` & `LayerStyles` into `(TileSurface, x, y)`.
 fn materialize_styled_layer_surface(layer: &Layer, env: StyleEnv) -> (TileSurface, i32, i32) {
     let (raw_surf, rx, ry) = materialize_raw_layer_surface(layer, env);
     let has_fx = env.effects_visible && layer.styles.has_active_effects();
@@ -299,8 +513,9 @@ static EMPTY_STYLES: LayerStyles = LayerStyles {
 fn composite_single_layer(dst: &mut TileSurface, layer: &Layer, offset_x: i32, offset_y: i32, env: StyleEnv) {
     let has_fx = env.effects_visible && layer.styles.has_active_effects();
     let has_fill_op = (layer.fill_opacity - 1.0).abs() >= 1e-5;
+    let has_vm = layer.vector_mask.as_ref().is_some_and(|v| !v.disabled);
 
-    if has_fx || has_fill_op {
+    if has_fx || has_fill_op || has_vm {
         let (raw_surf, rx, ry) = materialize_raw_layer_surface(layer, env);
         let active_styles = if env.effects_visible {
             &layer.styles
@@ -334,12 +549,12 @@ fn composite_single_layer(dst: &mut TileSurface, layer: &Layer, offset_x: i32, o
                     layer.opacity,
                 );
             } else if !*isolated && matches!(layer.blend_mode, BlendMode::Normal) && (layer.opacity - 1.0).abs() < 1e-5 {
-                // Pass-Through group: children blend directly with underlying canvas backdrop!
+                // Pass-Through group: children (including Pass-Through Adjustment Layers!) blend directly with canvas backdrop!
                 composite_layer_list_with_env(dst, children, layer.x + offset_x, layer.y + offset_y, env);
             } else if let Some([gx, gy, gw, gh]) = union_children_bbox(children) {
                 // Isolated group: composite children into temporary transparent group buffer first, then blend onto dst
                 let mut group_buf = TileSurface::new(gw.max(1) as u32, gh.max(1) as u32);
-                composite_layer_list_with_env(&mut group_buf, children, -gx, -gy, env);
+                composite_layer_list_with_env(&mut group_buf, children, -(gx + layer.x), -(gy + layer.y), env);
                 dst.composite_from(
                     &group_buf,
                     gx + layer.x + offset_x,
@@ -397,7 +612,6 @@ fn composite_src_atop(
             } else {
                 mode.composite(src, dst_px)
             };
-            // Constrain output alpha strictly to `base_a` (clipping mask invariant!)
             let [r, g, b, a] = blended.to_straight_linear();
             let final_a = a.min(base_a);
             unit.set(dx, dy, PremulRgba::from_straight_linear(r, g, b, final_a));
@@ -415,6 +629,20 @@ fn composite_clipped_onto_existing_mask(
     env: StyleEnv,
 ) {
     let (mask_surf, mx, my) = materialize_raw_layer_surface(mask_base, env);
+    if let LayerKind::Adjustment { ref spec } = clipped_layer.kind {
+        let eff_op = (clipped_layer.opacity * clipped_layer.fill_opacity * mask_base.opacity).clamp(0.0, 1.0);
+        if eff_op > 1e-6 {
+            apply_adjustment_onto_surface(
+                dst,
+                spec,
+                Some((&mask_surf, mx + offset_x, my + offset_y)),
+                eff_op,
+                clipped_layer.blend_mode,
+            );
+        }
+        return;
+    }
+
     let (cl_surf, cx, cy) = materialize_styled_layer_surface(clipped_layer, env);
     let op = (clipped_layer.opacity * mask_base.opacity).clamp(0.0, 1.0);
     if op <= 1e-6 {
@@ -549,12 +777,14 @@ impl CanvasScene {
         self.current.layers.iter().find(|l| l.name == name)
     }
 
-    /// Composite visible non-helper layers `[0..end_exclusive]` onto the canvas background (supporting Groups, Clipping Masks & Layer Styles).
+    /// Composite visible non-helper layers `[0..end_exclusive]` onto the canvas background.
     pub fn flatten_prefix(&self, end_exclusive: usize) -> TileSurface {
         let st = &self.current;
         let mut out = TileSurface::new_filled(st.width, st.height, st.bg_color);
         let lim = end_exclusive.min(st.layers.len());
         let env = StyleEnv {
+            doc_w: st.width,
+            doc_h: st.height,
             global_angle: st.global_light_angle,
             global_altitude: st.global_light_altitude,
             effects_visible: st.effects_visible,
@@ -568,13 +798,15 @@ impl CanvasScene {
         self.flatten_prefix(self.current.layers.len())
     }
 
-    /// Materialize a Group layer's children into `layer.surface` at `(0, 0)` so raster filters (`shadow`, `blur`, `clip_to`) can operate on the group!
+    /// Materialize a Group layer's children into `layer.surface` at `(0, 0)` so raster filters can operate on the group!
     pub fn bake_group_surface(layer: &mut Layer) {
-        Self::bake_group_surface_with_env(layer, 120.0, 30.0, true);
+        Self::bake_group_surface_with_env(layer, 1200, 630, 120.0, 30.0, true);
     }
 
     pub fn bake_group_surface_with_env(
         layer: &mut Layer,
+        doc_w: u32,
+        doc_h: u32,
         global_angle: f32,
         global_altitude: f32,
         effects_visible: bool,
@@ -584,11 +816,13 @@ impl CanvasScene {
                 if let Some([gx, gy, gw, gh]) = union_children_bbox(children) {
                     let mut buf = TileSurface::new(gw.max(1) as u32, gh.max(1) as u32);
                     let env = StyleEnv {
+                        doc_w,
+                        doc_h,
                         global_angle,
                         global_altitude,
                         effects_visible,
                     };
-                    composite_layer_list_with_env(&mut buf, children, -gx, -gy, env);
+                    composite_layer_list_with_env(&mut buf, children, -(gx + layer.x), -(gy + layer.y), env);
                     layer.surface = buf;
                     layer.x += gx;
                     layer.y += gy;
@@ -602,7 +836,7 @@ impl CanvasScene {
         let cw = self.current.width as i32;
         let ch = self.current.height as i32;
         let safe = self.current.safe_margin;
-        let [cur_bx, cur_by, bw, bh] = layer.canvas_bbox();
+        let [cur_bx, cur_by, bw, bh] = layer.canvas_bbox_with_doc(self.current.width, self.current.height);
         let local_bx = cur_bx - layer.x;
         let local_by = cur_by - layer.y;
 
@@ -641,8 +875,8 @@ impl CanvasScene {
         let ref_layer = self
             .find_layer(ref_name)
             .ok_or_else(|| format!("Reference layer '{ref_name}' not found"))?;
-        let [rx, ry, rw, rh] = ref_layer.canvas_bbox();
-        let [cur_bx, cur_by, bw, bh] = layer.canvas_bbox();
+        let [rx, ry, rw, rh] = ref_layer.canvas_bbox_with_doc(self.current.width, self.current.height);
+        let [cur_bx, cur_by, bw, bh] = layer.canvas_bbox_with_doc(self.current.width, self.current.height);
         let local_bx = cur_bx - layer.x;
         let local_by = cur_by - layer.y;
         let al = align.trim().to_ascii_lowercase();

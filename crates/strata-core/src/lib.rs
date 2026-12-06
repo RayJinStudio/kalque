@@ -1,4 +1,4 @@
-//! `strata-core` v0.6.0: Pure-Rust GIMP-parity compositor, multi-channel PSD/PSB layer & Layer Styles (`lrFX` + `lfx2` + `SoCo`/`GdFl`)
+//! `strata-core` v0.7.0: Pure-Rust GIMP-parity compositor, multi-channel PSD/PSB layer & Layer Styles (`lrFX` + `lfx2` + `SoCo`/`GdFl`)
 //! parser & non-destructive renderer, brush/smudge/heal/dodge-burn/convolve engine, WebP/SVG/GBR I/O, selection/matting & perspective/liquify kernel.
 
 pub mod color;
@@ -7,6 +7,7 @@ pub mod filters;
 pub mod lint;
 pub mod paint;
 pub mod psd;
+pub mod psd_adj_vec;
 pub mod psd_fx;
 pub mod scene;
 pub mod select;
@@ -24,6 +25,14 @@ pub use export::{
 };
 pub use lint::{audit_scene, render_annotated_preview, SceneLintReport};
 pub use paint::{BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec};
+pub use psd_adj_vec::{
+    bezier_ellipse_subpath, encode_adjustment_block, encode_blnc_block, encode_curv_block,
+    encode_hue2_block, encode_levl_block, encode_vmsk_block, parse_blnc_block, parse_curv_block,
+    parse_hue_block, parse_levl_block, parse_vmsk_block, parse_vscg_block, parse_vstk_block,
+    rasterize_vector_mask_window, vector_mask_pixel_bbox, AdjustmentSpec, BezierKnot,
+    BezierSubpath, LevelsChannel, PsdColorBalanceSpec, PsdCurvesSpec, PsdHueSatSpec,
+    PsdLevelsSpec, PsdVectorMask, VectorPathOp, DEFAULT_HUE_RAMPS,
+};
 pub use psd::{
     decode_psd_bytes, import_psd_into_scene, load_psd_file, load_psd_merged_surface, PsdColorMode,
     PsdDocument, PsdExtraChannel,
@@ -109,6 +118,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
@@ -125,6 +135,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: Some("mask_disc".to_string()),
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
@@ -233,6 +244,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
@@ -336,6 +348,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
@@ -352,6 +365,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         };
@@ -367,6 +381,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: Some("卡片蒙版基底".to_string()),
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         };
@@ -385,6 +400,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: LayerStyles::default(),
             telemetry: PaintTelemetry::default(),
         });
@@ -643,6 +659,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: parsed,
             telemetry: PaintTelemetry::default(),
         });
@@ -788,6 +805,7 @@ mod tests {
             visible: true,
             is_helper: false,
             clip_to: None,
+            vector_mask: None,
             styles: styles.clone(),
             telemetry: PaintTelemetry::default(),
         });
@@ -876,5 +894,202 @@ mod tests {
         let right_px = grad_surf.get(14, 6).to_perceptual_srgba();
         assert!(left_px[0] > 0.8 && left_px[2] < 0.25);
         assert!(right_px[2] > 0.8 && right_px[0] < 0.25);
+    }
+
+    #[test]
+    fn psd_adjustment_layers_levl_curv_hue2_blnc_and_clipping_roundtrip() {
+        // 1. Test `levl`, `curv` (knot & 256-byte LUT modes), `hue2` (local Reds shift & Colorize), and `blnc` binary codecs
+        let mut lv_spec = PsdLevelsSpec::default();
+        lv_spec.channels[0].gamma = 1.6; // brighten midtones
+        lv_spec.channels[1].in_floor = 20.0; // crush red shadows slightly
+        let lv_bytes = encode_levl_block(&lv_spec);
+        assert_eq!(lv_bytes.len(), 292, "GIMP expects 292-byte levl block");
+        let lv_parsed = parse_levl_block(&lv_bytes).expect("parse levl");
+        assert!((lv_parsed.channels[0].gamma - 1.6).abs() < 0.02);
+        assert!((lv_parsed.channels[1].in_floor - 20.0).abs() < 0.5);
+
+        let mut cv_spec = PsdCurvesSpec::default();
+        cv_spec.curves[0] = vec![(0.0, 0.0), (64.0, 40.0), (192.0, 225.0), (255.0, 255.0)]; // S-curve
+        cv_spec.curves[3] = vec![(0.0, 25.0), (255.0, 235.0)]; // cinematic blue lift in shadows
+        let cv_bytes = encode_curv_block(&cv_spec);
+        let cv_parsed = parse_curv_block(&cv_bytes).expect("parse curv");
+        assert_eq!(cv_parsed.curves[0].len(), 4);
+        assert!((cv_parsed.curves[0][2].0 - 192.0).abs() < 0.5 && (cv_parsed.curves[0][2].1 - 225.0).abs() < 0.5);
+        assert!((cv_parsed.curves[3][0].1 - 25.0).abs() < 0.5);
+
+        // Also test `curv` tag=1 (256-byte LUT mode)
+        let mut cv_lut_buf = vec![1_u8, 0, 1, 0, 0, 0, 1]; // tag=1, ver=1, mask=0x01 (Master)
+        for i in 0..=255_u8 {
+            cv_lut_buf.push(255 - i); // inverted LUT
+        }
+        let cv_lut_parsed = parse_curv_block(&cv_lut_buf).expect("parse curv LUT");
+        assert!((cv_lut_parsed.curves[0][0].1 - 255.0).abs() < 1.0);
+        assert!((cv_lut_parsed.curves[0].last().unwrap().1 - 0.0).abs() < 1.0);
+
+        // Test `hue2` local Reds shift (+120° turns Red -> Green while leaving Blue untouched!)
+        let mut hs_spec = PsdHueSatSpec::default();
+        hs_spec.ranges[0] = [120.0, 0.2, 0.0]; // Reds -> +120° hue!
+        let hs_bytes = encode_hue2_block(&hs_spec);
+        assert_eq!(hs_bytes.len(), 100);
+        let hs_parsed = parse_hue_block(&hs_bytes, true).expect("parse hue2");
+        assert!((hs_parsed.ranges[0][0] - 120.0).abs() < 0.5);
+
+        let bl_spec = PsdColorBalanceSpec {
+            shadows: [-0.35, 0.0, 0.40],
+            midtones: [0.15, 0.0, -0.15],
+            highlights: [0.25, 0.10, -0.20],
+            preserve_luminosity: true,
+        };
+        let bl_bytes = encode_blnc_block(&bl_spec);
+        assert_eq!(bl_bytes.len(), 20);
+        let bl_parsed = parse_blnc_block(&bl_bytes).expect("parse blnc");
+        assert!((bl_parsed.shadows[0] + 0.35).abs() < 0.02);
+        assert!(bl_parsed.preserve_luminosity);
+
+        // 2. Scene compositing + Clipped `hue2` Adjustment + PSD Round-Trip!
+        let mut scene = CanvasScene::new();
+        scene.current.width = 120;
+        scene.current.height = 80;
+        // Pure red background (`220, 30, 30`) — MUST remain red outside the clipped card!
+        scene.current.bg_color = Srgb8([220, 30, 30, 255]).to_premul_linear();
+
+        // Card has left half Red `(220, 30, 30)` and right half Blue `(30, 60, 220)`
+        let mut card_surf = TileSurface::new(80, 40);
+        for y in 0..40 {
+            for x in 0..80 {
+                let c = if x < 40 {
+                    Srgb8([220, 30, 30, 255]).to_premul_linear()
+                } else {
+                    Srgb8([30, 60, 220, 255]).to_premul_linear()
+                };
+                card_surf.set(x, y, c);
+            }
+        }
+        scene.upsert_layer(Layer {
+            name: "双色基底".to_string(),
+            kind: LayerKind::Raster,
+            surface: card_surf,
+            x: 20,
+            y: 20,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            visible: true,
+            is_helper: false,
+            clip_to: None,
+            vector_mask: None,
+            styles: LayerStyles::default(),
+            telemetry: PaintTelemetry::default(),
+        });
+        // Clipped `hue2` adjustment shifts ONLY Reds by +120° -> Green, clipped strictly to `双色基底`!
+        scene.upsert_layer(Layer {
+            name: "局部红转绿".to_string(),
+            kind: LayerKind::Adjustment {
+                spec: AdjustmentSpec::HueSaturation(hs_parsed),
+            },
+            surface: TileSurface::new(1, 1),
+            x: 0,
+            y: 0,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            visible: true,
+            is_helper: false,
+            clip_to: Some("双色基底".to_string()),
+            vector_mask: None,
+            styles: LayerStyles::default(),
+            telemetry: PaintTelemetry::default(),
+        });
+
+        let psd_bytes = encode_psd_bytes(&scene);
+        let rt_doc = decode_psd_bytes(&psd_bytes, Path::new("adj_clip.psd")).expect("decode adj_clip.psd");
+        assert_eq!(rt_doc.layers.len(), 2);
+        assert!(matches!(rt_doc.layers[1].kind, LayerKind::Adjustment { spec: AdjustmentSpec::HueSaturation(_) }));
+        assert_eq!(rt_doc.layers[1].clip_to.as_deref(), Some("双色基底"));
+
+        let flat = rt_doc.composite_surface();
+        // note: `composite_surface` uses transparent bg, let's check both `scene.flatten()` and `flat`:
+        let scene_flat = scene.flatten();
+        // Outside card at (5, 5): background stays untouched Red!
+        let bg_px = scene_flat.get(5, 5).to_perceptual_srgba();
+        assert!(bg_px[0] > 0.8 && bg_px[1] < 0.2, "Clipped hue2 must not affect background: {bg_px:?}");
+        // Left half of card at (35, 40): Red shifted +120° -> Green!
+        let card_left = flat.get(35, 40).to_perceptual_srgba();
+        assert!(card_left[1] > 0.75 && card_left[0] < 0.25, "Expected Reds shifted to Green, got {card_left:?}");
+        // Right half of card at (85, 40): Blue is untouched by Reds local range!
+        let card_right = flat.get(85, 40).to_perceptual_srgba();
+        assert!(card_right[2] > 0.75 && card_right[1] < 0.35, "Expected Blues untouched, got {card_right:?}");
+    }
+
+    #[test]
+    fn psd_vmsk_vsms_bezier_vector_mask_boolean_ops_and_shape_layers() {
+        // Build a Donut Vector Mask (`Combine` outer Bezier circle r=0.35 minus `Subtract` inner Bezier circle r=0.16)
+        let outer = bezier_ellipse_subpath(0.5, 0.5, 0.35, 0.35, VectorPathOp::Combine);
+        let inner_hole = bezier_ellipse_subpath(0.5, 0.5, 0.16, 0.16, VectorPathOp::Subtract);
+        let vmask = PsdVectorMask {
+            invert: false,
+            not_linked: false,
+            disabled: false,
+            initial_fill_all: false,
+            even_odd: false,
+            subpaths: vec![outer, inner_hole],
+        };
+
+        let vmsk_bytes = encode_vmsk_block(&vmask);
+        let decoded_vm = parse_vmsk_block(&vmsk_bytes).expect("parse vmsk");
+        assert_eq!(decoded_vm.subpaths.len(), 2);
+        assert_eq!(decoded_vm.subpaths[0].op, VectorPathOp::Combine);
+        assert_eq!(decoded_vm.subpaths[1].op, VectorPathOp::Subtract);
+
+        // Attach Donut `vmsk` + Outside Gold Stroke to a Cyan layer and round-trip through `.psd`!
+        let mut scene = CanvasScene::new();
+        scene.current.width = 160;
+        scene.current.height = 160;
+        scene.current.bg_color = PremulRgba::TRANSPARENT;
+
+        let mut styles = LayerStyles::default();
+        styles.strokes.push(StrokeStyle {
+            enabled: true,
+            position: StrokePosition::Outside,
+            blend_mode: BlendMode::Normal,
+            opacity: 1.0,
+            size: 3.0,
+            fill: StyleFill::Solid(Srgb8([251, 191, 36, 255]).to_premul_linear()),
+        });
+
+        scene.upsert_layer(Layer {
+            name: "矢量圆环".to_string(),
+            kind: LayerKind::Shape,
+            surface: TileSurface::new_filled(160, 160, Srgb8([56, 189, 248, 255]).to_premul_linear()),
+            x: 0,
+            y: 0,
+            opacity: 1.0,
+            fill_opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            visible: true,
+            is_helper: false,
+            clip_to: None,
+            vector_mask: Some(decoded_vm),
+            styles,
+            telemetry: PaintTelemetry::default(),
+        });
+
+        let psd_bytes = encode_psd_bytes(&scene);
+        let rt_doc = decode_psd_bytes(&psd_bytes, Path::new("donut_vmsk.psd")).expect("decode donut_vmsk.psd");
+        assert_eq!(rt_doc.layers.len(), 1);
+        assert!(rt_doc.layers[0].vector_mask.is_some());
+        assert_eq!(rt_doc.layers[0].vector_mask.as_ref().unwrap().subpaths.len(), 2);
+
+        let flat = rt_doc.composite_surface();
+        // 1) Dead center (80, 80) is inside the `Subtract` hole -> transparent (`alpha == 0`)!
+        assert!(flat.get(80, 80).0[3] < 0.01, "Donut center (80,80) must be subtracted hole!");
+        // 2) On the ring at `(80, 40)` (`r = 40px`, between `0.16*160=25.6` and `0.35*160=56`) -> opaque Cyan!
+        let ring_px = flat.get(80, 40).to_perceptual_srgba();
+        assert!(ring_px[2] > 0.85 && ring_px[3] > 0.99, "Expected cyan ring at (80,40), got {ring_px:?}");
+        // 3) Just outside outer circle (`y = 80 - 56 = 24` -> at `y = 22`) -> Outside Gold Stroke (`251, 191, 36`) conforms to Bezier path!
+        let stroke_ring = flat.get(80, 22).to_perceptual_srgba();
+        assert!(stroke_ring[0] > 0.85 && stroke_ring[1] > 0.65 && stroke_ring[2] < 0.3, "Expected gold stroke hugging Bezier circle at (80,22), got {stroke_ring:?}");
+        // 4) Far corner (4, 4) -> transparent!
+        assert!(flat.get(4, 4).0[3] < 0.01);
     }
 }

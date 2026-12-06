@@ -19,10 +19,12 @@ use strata_core::shapes::{load_image_file_sized, render_ellipse, render_gradient
 use std::sync::Arc;
 use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
 use strata_core::{
-    audit_scene, import_psd_into_scene, load_psd_file, BevelKind, BevelStyle, BlendMode,
-    CanvasScene, ColorOverlayStyle, GlowStyle, GradientOverlayStyle, Layer, LayerKind,
-    LayerStyles, PremulRgba, SatinStyle, SceneLintReport, ShadowStyle, Srgb8, StrokePosition,
-    StrokeStyle, StyleFill, StyleGradKind, TileSurface,
+    audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file, AdjustmentSpec,
+    BevelKind, BevelStyle, BezierKnot, BezierSubpath, BlendMode, CanvasScene, ColorOverlayStyle,
+    GlowStyle, GradientOverlayStyle, Layer, LayerKind, LayerStyles, LevelsChannel, PremulRgba,
+    PsdColorBalanceSpec, PsdCurvesSpec, PsdHueSatSpec, PsdLevelsSpec, SatinStyle,
+    SceneLintReport, ShadowStyle, Srgb8, StrokePosition, StrokeStyle, StyleFill, StyleGradKind,
+    TileSurface, VectorPathOp,
 };
 
 use std::collections::BTreeMap;
@@ -31,11 +33,11 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.6 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.7 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
 canvas(w,h,bg="#0b1020",safe=48) | global_light(angle=120,alt=30) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
 Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
-Sources: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6))
-Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
+Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
+Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
 PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
 Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
 Topics (inspect): blend color select warp text mask group paint psd fx"##;
@@ -82,7 +84,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
         "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" | "io" => Ok("PSD/PSB Multi-Channel & Layer Styles Import/Export topic (GIMP file-psd parity + full PS styles):\n- Full Layer Tree + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads all layers, `lsct` groups, `luni` UTF-16BE names, `clip_to` clipping stacks, `-2` user masks, `SoCo`/`GdFl` fill layers, `iOpa` Fill Opacity, Image Resources `1037`/`1049`/`1042` Global Light, and BOTH legacy `lrFX` (PS5) and modern `lfx2`/`lfxs` (PS6–CC ActionDescriptor + `*Multi`) Layer Styles.\n- Single Layer / Spot Channel Extract: `open(\"design.psd\", layer=\"Group/Title\")` or `open(\"design.psd\", channel=\"Spot Gold\")` (PSD v1 & PSB v2; 1/8/16/32-bit; all 8 color modes; Raw/RLE/ZIP/ZIP-Predictor).\n- Lossless Export: `.psd` writes `luni`, `lsct`, `iOpa`, `1037`/`1049`/`1042`, and `lfx2` ActionDescriptor Layer Styles!"),
+        "psd" | "io" => Ok("PSD/PSB Multi-Channel & Layer Styles Import/Export topic (GIMP file-psd parity + full PS styles):\n- Full Layer Tree + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads all layers, `lsct` groups, `luni` UTF-16BE names, `clip_to` clipping stacks, `-2` user masks, `levl`/`curv`/`hue2`/`blnc` adjustment layers, `vmsk`/`vsms` Bezier vector masks (`vscg`/`vstk`), `SoCo`/`GdFl` fill layers, `iOpa` Fill Opacity, Image Resources `1037`/`1049`/`1042` Global Light, and BOTH legacy `lrFX` (PS5) and modern `lfx2`/`lfxs` (PS6–CC ActionDescriptor + `*Multi`) Layer Styles.\n- Single Layer / Spot Channel Extract: `open(\"design.psd\", layer=\"Group/Title\")` or `open(\"design.psd\", channel=\"Spot Gold\")` (PSD v1 & PSB v2; 1/8/16/32-bit; all 8 color modes; Raw/RLE/ZIP/ZIP-Predictor).\n- Lossless Export: `.psd` writes `luni`, `lsct`, `levl`/`curv`/`hue2`/`blnc`, `vmsk`, `iOpa`, `1037`/`1049`/`1042`, and `lfx2` Layer Styles!"),
         "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) topic:\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles (ideal for glassmorphism / hollow neon text).\n- `global_light(angle=120, alt=30, visible=true)` sets document-wide lighting (`1037`/`1049`/`1042`).\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(size, depth, soften, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")`, `fx_satin(...)`, plus `bake_styles()`."),
         "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
@@ -713,6 +715,7 @@ enum Val {
     TexBrush(TextureBrushSpec),
     Anchor(String),
     PathSpec(PathVal),
+    VecSubpath(BezierSubpath),
     LayerObj(Box<Layer>),
     Unit,
 }
@@ -1463,6 +1466,149 @@ impl<'a> EvalEnv<'a> {
                     rendered.surface,
                 ))))
             }
+            "adj_levels" => {
+                let b0 = args.num(0, "black", 0.0)? as f32;
+                let g0 = args.num(1, "gamma", 1.0)? as f32;
+                let w0 = args.num(2, "white", 255.0)? as f32;
+                let ob0 = args.num(3, "out_black", 0.0)? as f32;
+                let ow0 = args.num(4, "out_white", 255.0)? as f32;
+                let mut spec = PsdLevelsSpec::default();
+                spec.channels[0] = LevelsChannel {
+                    in_floor: b0.clamp(0.0, 253.0),
+                    in_ceil: w0.clamp(2.0, 255.0),
+                    out_floor: ob0.clamp(0.0, 255.0),
+                    out_ceil: ow0.clamp(0.0, 255.0),
+                    gamma: g0.clamp(0.10, 9.99),
+                };
+                for (ci, kw) in [(1_usize, "r"), (2, "g"), (3, "b")] {
+                    if let Some(Val::Tuple(v) | Val::List(v)) = args.kw_only(kw) {
+                        if v.len() >= 3 {
+                            spec.channels[ci] = LevelsChannel {
+                                in_floor: val_as_f32(&v[0])?.clamp(0.0, 253.0),
+                                gamma: val_as_f32(&v[1])?.clamp(0.10, 9.99),
+                                in_ceil: val_as_f32(&v[2])?.clamp(2.0, 255.0),
+                                out_floor: if v.len() >= 4 { val_as_f32(&v[3])?.clamp(0.0, 255.0) } else { 0.0 },
+                                out_ceil: if v.len() >= 5 { val_as_f32(&v[4])?.clamp(0.0, 255.0) } else { 255.0 },
+                            };
+                        }
+                    }
+                }
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::Levels(spec),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_curves" => {
+                let mut spec = PsdCurvesSpec::default();
+                if let Some(pts_v) = args.get_pos_or_kw(0, "pts") {
+                    spec.curves[0] = val_as_pt_list(pts_v)?;
+                }
+                for (ci, kw) in [(1_usize, "r"), (2, "g"), (3, "b")] {
+                    if let Some(ch_v) = args.kw_only(kw) {
+                        spec.curves[ci] = val_as_pt_list(ch_v)?;
+                    }
+                }
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::Curves(spec),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_hsl" => {
+                let h = args.num(0, "h", 0.0)? as f32;
+                let s = args.num(1, "s", 0.0)? as f32;
+                let l = args.num(2, "l", 0.0)? as f32;
+                let is_colorize = args.bool_val(3, "colorize", false)?;
+                let mut spec = PsdHueSatSpec::default();
+                if is_colorize {
+                    spec.is_colorize = true;
+                    spec.colorize = [h.rem_euclid(360.0), s.clamp(0.0, 1.0), l.clamp(-1.0, 1.0)];
+                } else {
+                    spec.master = [h.clamp(-180.0, 180.0), s.clamp(-1.0, 1.0), l.clamp(-1.0, 1.0)];
+                }
+                for (ri, kw) in [
+                    (0_usize, "reds"),
+                    (1, "yellows"),
+                    (2, "greens"),
+                    (3, "cyans"),
+                    (4, "blues"),
+                    (5, "magentas"),
+                ] {
+                    if let Some(Val::Tuple(v) | Val::List(v)) = args.kw_only(kw) {
+                        if v.len() == 3 {
+                            spec.ranges[ri] = [
+                                val_as_f32(&v[0])?.clamp(-180.0, 180.0),
+                                val_as_f32(&v[1])?.clamp(-1.0, 1.0),
+                                val_as_f32(&v[2])?.clamp(-1.0, 1.0),
+                            ];
+                        }
+                    }
+                }
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::HueSaturation(spec),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_color_balance" => {
+                let sh = parse_rgb_triplet(args.kw_only("shadows"))?;
+                let mid = parse_rgb_triplet(args.kw_only("midtones"))?;
+                let hi = parse_rgb_triplet(args.kw_only("highlights"))?;
+                let preserve_luminosity = args.bool_val(3, "preserve_lum", true)?;
+                Ok(Val::LayerObj(Box::new(new_layer(
+                    LayerKind::Adjustment {
+                        spec: AdjustmentSpec::ColorBalance(PsdColorBalanceSpec {
+                            shadows: sh,
+                            midtones: mid,
+                            highlights: hi,
+                            preserve_luminosity,
+                        }),
+                    },
+                    TileSurface::new(1, 1),
+                ))))
+            }
+            "adj_invert" => Ok(Val::LayerObj(Box::new(new_layer(
+                LayerKind::Adjustment {
+                    spec: AdjustmentSpec::Invert,
+                },
+                TileSurface::new(1, 1),
+            )))),
+            "vmask_ellipse" => {
+                let cw = f64::from(self.scene.current.width.max(1));
+                let ch = f64::from(self.scene.current.height.max(1));
+                let cx = args.req_num(0, "cx")? / cw;
+                let cy = args.req_num(1, "cy")? / ch;
+                let rx = args.req_num(2, "rx")?.abs() / cw;
+                let ry = args.req_num(3, "ry")?.abs() / ch;
+                let op = parse_vec_path_op(&args.str_val(4, "op", "combine")?);
+                Ok(Val::VecSubpath(bezier_ellipse_subpath(cx, cy, rx, ry, op)))
+            }
+            "vmask_rect" => {
+                let cw = f64::from(self.scene.current.width.max(1));
+                let ch = f64::from(self.scene.current.height.max(1));
+                let x = args.req_num(0, "x")?;
+                let y = args.req_num(1, "y")?;
+                let w = args.req_num(2, "w")?.max(1.0);
+                let h = args.req_num(3, "h")?.max(1.0);
+                let r = args.num(4, "radius", 0.0)?.max(0.0).min(0.5 * w.min(h));
+                let op = parse_vec_path_op(&args.str_val(5, "op", "combine")?);
+                Ok(Val::VecSubpath(build_rounded_rect_subpath(x, y, w, h, r, cw, ch, op)))
+            }
+            "vmask_bezier" => {
+                let cw = f64::from(self.scene.current.width.max(1));
+                let ch = f64::from(self.scene.current.height.max(1));
+                let knots_v = args
+                    .get_pos_or_kw(0, "knots")
+                    .ok_or_else(|| "vmask_bezier() requires knots list".to_string())?;
+                let closed = args.bool_val(1, "closed", true)?;
+                let op = parse_vec_path_op(&args.str_val(2, "op", "combine")?);
+                let sp = parse_custom_bezier_subpath(knots_v, cw, ch, closed, op)?;
+                Ok(Val::VecSubpath(sp))
+            }
             "badge_pill" => {
                 let label = args.str_val(0, "text", "")?;
                 let bg = args.color(1, "bg", Srgb8([56, 189, 248, 40]).to_premul_linear())?;
@@ -1501,7 +1647,7 @@ impl<'a> EvalEnv<'a> {
             "move" | "translate" => {
                 let dx = args.req_num(0, "dx")? as i32;
                 let dy = args.req_num(1, "dy")? as i32;
-                layer.translate(dx, dy);
+                layer.translate_on_canvas(dx, dy, self.scene.current.width, self.scene.current.height);
             }
             "named" => {
                 layer.name = args.str_val(0, "name", "")?;
@@ -1956,7 +2102,9 @@ impl<'a> EvalEnv<'a> {
                 });
             }
             "bake_styles" => {
-                layer.bake_styles(
+                layer.bake_styles_with_doc(
+                    self.scene.current.width,
+                    self.scene.current.height,
                     self.scene.current.global_light_angle,
                     self.scene.current.global_light_altitude,
                 );
@@ -1964,6 +2112,33 @@ impl<'a> EvalEnv<'a> {
             "blend" => {
                 let m = args.str_val(0, "mode", "normal")?;
                 layer.blend_mode = BlendMode::parse(&m)?;
+            }
+            "vmask" => {
+                let sp_arg = args
+                    .get_pos_or_kw(0, "paths")
+                    .ok_or_else(|| "vmask() requires subpath or [subpath1, subpath2, ...]".to_string())?;
+                let mut subpaths = Vec::new();
+                match sp_arg {
+                    Val::VecSubpath(sp) => subpaths.push(sp.clone()),
+                    Val::List(items) | Val::Tuple(items) => {
+                        for it in items {
+                            if let Val::VecSubpath(sp) = it {
+                                subpaths.push(sp.clone());
+                            } else {
+                                return Err(format!("vmask() list items must be vmask_ellipse/vmask_rect/vmask_bezier, got {it:?}"));
+                            }
+                        }
+                    }
+                    other => return Err(format!("vmask() expected vector subpath(s), got {other:?}")),
+                }
+                let invert = args.bool_val(1, "invert", false)?;
+                let even_odd = args.bool_val(2, "even_odd", false)?;
+                let mut vm = layer.vector_mask.unwrap_or_default();
+                vm.invert = invert;
+                vm.even_odd = even_odd;
+                vm.disabled = false;
+                vm.subpaths.extend(subpaths);
+                layer.vector_mask = Some(vm);
             }
             "mask" => {
                 let mask_surf = match args.get_pos_or_kw(0, "mask") {
@@ -2197,6 +2372,101 @@ fn parse_color_stops_val(val: &Val) -> Result<Vec<(f32, PremulRgba)>, String> {
     Ok(stops)
 }
 
+fn parse_vec_path_op(s: &str) -> VectorPathOp {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "subtract" | "sub" | "minus" => VectorPathOp::Subtract,
+        "intersect" | "and" => VectorPathOp::Intersect,
+        "exclude" | "xor" => VectorPathOp::Exclude,
+        _ => VectorPathOp::Combine,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rounded_rect_subpath(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+    cw: f64,
+    ch: f64,
+    op: VectorPathOp,
+) -> BezierSubpath {
+    const K: f64 = 0.552_284_749_830_793_6;
+    let pt = |px: f64, py: f64| -> (f64, f64) { (px / cw, py / ch) };
+    let knots = if r <= 0.1 {
+        vec![
+            BezierKnot { in_ctrl: pt(x, y), anchor: pt(x, y), out_ctrl: pt(x, y), linked: false },
+            BezierKnot { in_ctrl: pt(x + w, y), anchor: pt(x + w, y), out_ctrl: pt(x + w, y), linked: false },
+            BezierKnot { in_ctrl: pt(x + w, y + h), anchor: pt(x + w, y + h), out_ctrl: pt(x + w, y + h), linked: false },
+            BezierKnot { in_ctrl: pt(x, y + h), anchor: pt(x, y + h), out_ctrl: pt(x, y + h), linked: false },
+        ]
+    } else {
+        let kr = r * K;
+        vec![
+            BezierKnot { in_ctrl: pt(x + r - kr, y), anchor: pt(x + r, y), out_ctrl: pt(x + r, y), linked: false },
+            BezierKnot { in_ctrl: pt(x + w - r, y), anchor: pt(x + w - r, y), out_ctrl: pt(x + w - r + kr, y), linked: false },
+            BezierKnot { in_ctrl: pt(x + w, y + r - kr), anchor: pt(x + w, y + r), out_ctrl: pt(x + w, y + r), linked: false },
+            BezierKnot { in_ctrl: pt(x + w, y + h - r), anchor: pt(x + w, y + h - r), out_ctrl: pt(x + w, y + h - r + kr), linked: false },
+            BezierKnot { in_ctrl: pt(x + w - r + kr, y + h), anchor: pt(x + w - r, y + h), out_ctrl: pt(x + w - r, y + h), linked: false },
+            BezierKnot { in_ctrl: pt(x + r, y + h), anchor: pt(x + r, y + h), out_ctrl: pt(x + r - kr, y + h), linked: false },
+            BezierKnot { in_ctrl: pt(x, y + h - r + kr), anchor: pt(x, y + h - r), out_ctrl: pt(x, y + h - r), linked: false },
+            BezierKnot { in_ctrl: pt(x, y + r), anchor: pt(x, y + r), out_ctrl: pt(x, y + r - kr), linked: false },
+        ]
+    };
+    BezierSubpath { closed: true, op, knots }
+}
+
+fn parse_custom_bezier_subpath(
+    val: &Val,
+    cw: f64,
+    ch: f64,
+    closed: bool,
+    op: VectorPathOp,
+) -> Result<BezierSubpath, String> {
+    let (Val::List(items) | Val::Tuple(items)) = val else {
+        return Err("vmask_bezier() expects list of knots".to_string());
+    };
+    let mut knots = Vec::with_capacity(items.len());
+    for it in items {
+        let (Val::Tuple(el) | Val::List(el)) = it else {
+            return Err("Each knot must be (x, y) or ((in_x,in_y), (ax,ay), (out_x,out_y))".to_string());
+        };
+        if el.len() == 2 && matches!(el[0], Val::Num(_)) {
+            let ax = f64::from(val_as_f32(&el[0])?) / cw;
+            let ay = f64::from(val_as_f32(&el[1])?) / ch;
+            knots.push(BezierKnot {
+                in_ctrl: (ax, ay),
+                anchor: (ax, ay),
+                out_ctrl: (ax, ay),
+                linked: false,
+            });
+        } else if el.len() == 3 {
+            let rd_pt = |pv: &Val| -> Result<(f64, f64), String> {
+                let (Val::Tuple(p) | Val::List(p)) = pv else {
+                    return Err("Control point must be (x, y)".to_string());
+                };
+                if p.len() != 2 {
+                    return Err("Control point must have 2 numbers".to_string());
+                }
+                Ok((f64::from(val_as_f32(&p[0])?) / cw, f64::from(val_as_f32(&p[1])?) / ch))
+            };
+            knots.push(BezierKnot {
+                in_ctrl: rd_pt(&el[0])?,
+                anchor: rd_pt(&el[1])?,
+                out_ctrl: rd_pt(&el[2])?,
+                linked: true,
+            });
+        } else {
+            return Err("Invalid knot format in vmask_bezier()".to_string());
+        }
+    }
+    if knots.len() < 2 {
+        return Err("vmask_bezier() requires at least 2 knots".to_string());
+    }
+    Ok(BezierSubpath { closed, op, knots })
+}
+
 fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
     Layer {
         name: String::new(),
@@ -2210,6 +2480,7 @@ fn new_layer(kind: LayerKind, surface: TileSurface) -> Layer {
         visible: true,
         is_helper: false,
         clip_to: None,
+        vector_mask: None,
         styles: LayerStyles::default(),
         telemetry: PaintTelemetry::default(),
     }
@@ -2412,5 +2683,35 @@ neon_title = text("STRATA FX", size=38, weight=800, color="#f8fafc")
         assert_eq!(doc.layers.len(), 2);
         assert_eq!(doc.layers[0].styles.gradient_overlays.len(), 1);
         assert!(doc.layers[1].styles.outer_glow.is_some());
+    }
+
+    #[test]
+    fn strata_pipe_psd_adjustments_and_vmask_roundtrip_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(320, 240, bg="#0b1020", safe=20)
+ring = layer(320, 240, fill="#ef4444")
+  | vmask([
+      vmask_ellipse(160, 120, 70, 70, op="combine"),
+      vmask_ellipse(160, 120, 32, 32, op="subtract")
+    ])
+  | fx_stroke(size=2, color="#fbbf24", pos="outside")
+shift_green = adj_hsl(reds=(120, 0.2, 0.0)) | clip_to(ring)
+grade = adj_curves([(0, 0), (128, 150), (255, 255)])
+bal = adj_color_balance(shadows=(-0.2, 0.0, 0.25), highlights=(0.15, 0.05, -0.1))
+lvl = adj_levels(black=5, gamma=1.08, white=250)
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.7 script failed");
+        assert_eq!(report.visible_layers, 5);
+        let psd = strata_core::encode_psd_bytes(&scene);
+        let doc = strata_core::decode_psd_bytes(&psd, Path::new("v07_pipe.psd")).expect("decode v07_pipe.psd");
+        assert_eq!(doc.layers.len(), 5);
+        assert!(doc.layers[0].vector_mask.is_some());
+        let flat = doc.composite_surface();
+        // Donut center hole at (160, 120) is transparent
+        assert!(flat.get(160, 120).0[3] < 0.01);
+        // Ring body at (160, 70) was shifted from Red -> Green by clipped `hue2` adjustment!
+        let ring_px = flat.get(160, 70).to_perceptual_srgba();
+        assert!(ring_px[1] > ring_px[0] + 0.35, "Expected clipped hue2 green ring, got {ring_px:?}");
     }
 }

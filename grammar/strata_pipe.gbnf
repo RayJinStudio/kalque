@@ -1,4 +1,4 @@
-# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.6
+# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.7
 # Guarantees 0% syntax errors under grammar-constrained LLM generation.
 
 root           ::= ws-nl (stmt (nl stmt)*)? ws-nl
@@ -31,7 +31,7 @@ list-comp      ::= expr [ \t\r\n]+ "for" [ \t\r\n]+ ident [ \t\r\n]+ "in" [ \t\r
 
 pipe-op        ::= "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "move" | "translate" | "place" | "perspective"
                  | "named" | "below" | "above" | "beside" | "inside" | "clip_to"
-                 | "opacity" | "fill_opacity" | "blend" | "mask"
+                 | "opacity" | "fill_opacity" | "blend" | "mask" | "vmask"
                  | "magic_wand" | "wand_cut" | "select_color" | "color_cut" | "chroma_key" | "grow" | "shrink" | "border"
                  | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain" | "blur" | "sharpen" | "shadow" | "stroke_out"
                  | "fx_shadow" | "fx_inner_shadow" | "fx_outer_glow" | "fx_inner_glow" | "fx_stroke" | "fx_color_overlay" | "fx_grad_overlay" | "fx_bevel" | "fx_satin" | "bake_styles"
