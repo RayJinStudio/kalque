@@ -18,14 +18,16 @@ use strata_core::paint::{paint_texture_stroke, TextureBrushSpec};
 use strata_core::shapes::{load_image_file_sized, render_ellipse, render_gradient, render_rounded_rect};
 use std::sync::Arc;
 use strata_core::text::{render_badge_pill, render_text_block, TextAlign};
+use strata_core::scene::composite_layer_list;
 use strata_core::{
-    audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file, AdjustmentSpec,
-    BevelKind, BevelStyle, BezierKnot, BezierSubpath, BlendMode, CanvasScene, ColorOverlayStyle,
-    GlowStyle, GradientOverlayStyle, Layer, LayerKind, LayerStyles, LevelsChannel, PremulRgba,
-    PsdBlackWhiteSpec, PsdChannelMixerSpec, PsdColorBalanceSpec, PsdCurvesSpec, PsdExposureSpec,
-    PsdGuide, PsdHueSatSpec, PsdLayerMeta, PsdLevelsSpec, PsdPhotoFilterSpec, SatinStyle,
-    SceneLintReport, ShadowStyle, Srgb8, StrokePosition, StrokeStyle, StyleFill, StyleGradKind,
-    TileSurface, VectorPathOp,
+    audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file,
+    render_pattern_fill_surface, union_children_bbox, AdjustmentSpec, BevelKind, BevelStyle,
+    BezierKnot, BezierSubpath, BlendMode, CanvasScene, ColorOverlayStyle, GlowStyle,
+    GradientOverlayStyle, Layer, LayerKind, LayerStyles, LevelsChannel, PatternBitmap,
+    PatternOverlayStyle, PremulRgba, PsdBlackWhiteSpec, PsdChannelMixerSpec, PsdColorBalanceSpec,
+    PsdCurvesSpec, PsdExposureSpec, PsdGuide, PsdHueSatSpec, PsdLayerMeta, PsdLevelsSpec,
+    PsdPattern, PsdPatternFillSpec, PsdPhotoFilterSpec, SatinStyle, SceneLintReport, ShadowStyle,
+    Srgb8, StrokePosition, StrokeStyle, StyleFill, StyleGradKind, TileSurface, VectorPathOp,
 };
 
 use std::collections::BTreeMap;
@@ -34,12 +36,12 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.8 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
-canvas(w,h,bg="#0b1020",safe=48,ppi=300) | global_light(angle=120,alt=30) | guide(pos,vertical=true) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.9 (top-left, linear-premul RGBA, px; scalars/macros/patterns/layers persist):
+canvas(w,h,bg="#0b1020",safe=48,ppi=300) | global_light(angle=120,alt=30) | guide(pos,vertical=true) | define_pattern("name",tile,w=,h=,id=) | import_psd("f.psd|psb",resize_canvas=true) | name = expr | del("name").
 Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
-Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
+Sources/Adj: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
 Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
-PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
+PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=,pattern=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_pattern_overlay("pat",opacity=1,blend="normal",scale=100,angle=0,phase=(0,0)) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
 Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
 Topics (inspect): blend color select warp text mask group paint psd fx"##;
 
@@ -73,6 +75,9 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "fx_grad_overlay" => Some("layer | fx_grad_overlay(stops=[(0,\"#38bdf8\"),(1,\"#a855f7\")], angle=90, kind=\"linear\"|\"radial\", opacity=0.9)"),
         "fx_bevel" => Some("layer | fx_bevel(size=6, depth=120, soften=1, angle=120, altitude=30, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")"),
         "fx_satin" => Some("layer | fx_satin(blur=14, dist=11, angle=19, color=\"#00000066\", opacity=0.5, invert=true)"),
+        "define_pattern" => Some("define_pattern(\"checker\", tile_layer, w=, h=, id=)"),
+        "pattern_fill" => Some("pattern_fill(\"checker\", w=, h=, scale=100, angle=0, phase=(0,0), align=true)"),
+        "fx_pattern_overlay" => Some("layer | fx_pattern_overlay(\"checker\", opacity=0.8, blend=\"overlay\", scale=100, angle=0, phase=(0,0))"),
         _ => None,
     }
 }
@@ -85,8 +90,8 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
         "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
-        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd Engine topic (v0.8):\n- Full Layer Tree + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `8BIM`/`8B64` & `MIB8` (IBM PC little-endian), `lsct` groups, `luni` UTF-16BE names, `TySh`/`tySh` + `Txt2` `EngineData` (`parse_tdta`) multi-run affine text layers, `SoLd`/`SoLE`/`plLd` + `lnkD`/`lnk2`/`lnk3`/`lnkE` embedded & external Smart Objects (PNG/JPEG/WebP/SVG/nested-PSD + 4-corner perspective warp), all adjustment layers (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`brit`/`nvrt`/`post`/`thrs`), `vmsk`/`vsms` Bezier vector masks (`vscg`/`vstk`), `SoCo`/`GdFl` fill layers, `clbl`/`knko`/`lyid`/`lclr`, `lrFX` & `lfx2` Layer Styles, and Image Resources `1005`..`2999` (Resolution, DisplayInfo `1007`/`1077`, Quick Mask `1022`, Guides `1032`, BGR/RGB Thumbnails `1033`/`1036`, ICC `1039`, Indexed `1046`/`1047`, Saved/Clipping Paths `1025`/`2000..2999`, Layer Comps `1065`)."),
-        "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) topic:\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles (ideal for glassmorphism / hollow neon text).\n- `global_light(angle=120, alt=30, visible=true)` sets document-wide lighting (`1037`/`1049`/`1042`).\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(size, depth, soften, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")`, `fx_satin(...)`, plus `bake_styles()`."),
+        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic (v0.9):\n- 64-Bit Large Document PSB (`version=2`, up to `300,000x300,000` px) & PSD (`version=1`) Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3` (`VirtualMemoryArrayList` across Bitmap/Gray/Indexed/RGB/CMYK/Lab/Multichannel, 1/8/16/32-bit, Raw/RLE/ZIP/ZIP-Pred), `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Pttn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`."),
+        "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) & Patterns (`Patt` / `PtFl`) topic:\n- `define_pattern(\"name\", tile_layer, w=, h=, id=)` registers a `Patt` pattern; `pattern_fill(\"name\", scale=100, angle=0, phase=(0,0), align=true)` creates a non-destructive `PtFl` Pattern Fill layer.\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles.\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`, `fx_pattern_overlay(\"name\", opacity=, blend=, scale=, angle=, phase=)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(...)`, `fx_satin(...)`, plus `bake_styles()`."),
         "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
         "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
         _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd, io, fx")),
@@ -908,6 +913,144 @@ fn decorate_err(op: &str, msg: String) -> String {
 }
 
 impl<'a> EvalEnv<'a> {
+    fn materialize_pattern_source(
+        &self,
+        val: &Val,
+        w_opt: Option<u32>,
+        h_opt: Option<u32>,
+    ) -> Result<TileSurface, String> {
+        match val {
+            Val::LayerObj(l) => {
+                let surf = match &l.kind {
+                    LayerKind::Group { children, .. } if l.surface.allocated_tile_count() == 0 => {
+                        let [bx, by, bw, bh] = union_children_bbox(children).unwrap_or([0, 0, 32, 32]);
+                        let tw = w_opt.unwrap_or_else(|| {
+                            if bx >= 0 { (bx + bw).max(1) as u32 } else { bw.max(1) as u32 }
+                        });
+                        let th = h_opt.unwrap_or_else(|| {
+                            if by >= 0 { (by + bh).max(1) as u32 } else { bh.max(1) as u32 }
+                        });
+                        let ox = if bx < 0 { -bx } else { 0 };
+                        let oy = if by < 0 { -by } else { 0 };
+                        let mut dst = TileSurface::new(tw, th);
+                        composite_layer_list(&mut dst, children, ox, oy);
+                        dst
+                    }
+                    _ => {
+                        let mut cloned = (**l).clone();
+                        cloned.bake_styles_with_doc(
+                            cloned.surface.width.max(1),
+                            cloned.surface.height.max(1),
+                            self.scene.current.global_light_angle,
+                            self.scene.current.global_light_altitude,
+                        );
+                        match (w_opt, h_opt) {
+                            (Some(w), Some(h)) if w != cloned.surface.width || h != cloned.surface.height => {
+                                resize_lanczos3(&cloned.surface, w, h)
+                            }
+                            _ => cloned.surface,
+                        }
+                    }
+                };
+                Ok(surf)
+            }
+            Val::Str(s) => {
+                if let Some(pat) = self.scene.find_pattern(s, s) {
+                    let surf = match (w_opt, h_opt) {
+                        (Some(w), Some(h)) if w != pat.surface.width || h != pat.surface.height => {
+                            resize_lanczos3(&pat.surface, w, h)
+                        }
+                        _ => pat.surface.clone(),
+                    };
+                    return Ok(surf);
+                }
+                if let Some(local_v) = self.locals.get(s) {
+                    if matches!(local_v, Val::LayerObj(_)) {
+                        return self.materialize_pattern_source(local_v, w_opt, h_opt);
+                    }
+                }
+                let full = if Path::new(s).is_absolute() {
+                    PathBuf::from(s)
+                } else {
+                    self.base_dir.join(s)
+                };
+                load_image_file_sized(&full, w_opt, h_opt)
+            }
+            other => Err(format!("Expected pattern layer or name/path string, got {other:?}")),
+        }
+    }
+
+    fn resolve_or_register_pattern_spec(&mut self, val: &Val) -> Result<PsdPatternFillSpec, String> {
+        match val {
+            Val::Str(s) => {
+                if let Some(pat) = self.scene.find_pattern(s, s) {
+                    return Ok(PsdPatternFillSpec {
+                        pattern_id: pat.pattern_id.clone(),
+                        pattern_name: pat.name.clone(),
+                        bitmap: Some(PatternBitmap(Arc::new(pat.surface.clone()))),
+                        ..Default::default()
+                    });
+                }
+                if let Some(local_v) = self.locals.get(s).cloned() {
+                    if matches!(local_v, Val::LayerObj(_)) {
+                        let surf = self.materialize_pattern_source(&local_v, None, None)?;
+                        let pat = PsdPattern::from_surface(s.clone(), None, surf);
+                        let spec = PsdPatternFillSpec {
+                            pattern_id: pat.pattern_id.clone(),
+                            pattern_name: pat.name.clone(),
+                            bitmap: Some(PatternBitmap(Arc::new(pat.surface.clone()))),
+                            ..Default::default()
+                        };
+                        self.scene.define_pattern(pat);
+                        return Ok(spec);
+                    }
+                }
+                let full = if Path::new(s).is_absolute() {
+                    PathBuf::from(s)
+                } else {
+                    self.base_dir.join(s)
+                };
+                let surf = load_image_file_sized(&full, None, None).map_err(|_| {
+                    format!("Pattern '{s}' not found in defined patterns or image files")
+                })?;
+                let stem = full
+                    .file_stem()
+                    .and_then(|st| st.to_str())
+                    .unwrap_or("Pattern")
+                    .to_string();
+                let pat = PsdPattern::from_surface(stem, None, surf);
+                let spec = PsdPatternFillSpec {
+                    pattern_id: pat.pattern_id.clone(),
+                    pattern_name: pat.name.clone(),
+                    bitmap: Some(PatternBitmap(Arc::new(pat.surface.clone()))),
+                    ..Default::default()
+                };
+                self.scene.define_pattern(pat);
+                Ok(spec)
+            }
+            Val::LayerObj(l) => {
+                let nm = if l.name.is_empty() {
+                    format!("Pattern_{}", self.scene.current.patterns.len() + 1)
+                } else {
+                    l.name.clone()
+                };
+                let surf = self.materialize_pattern_source(val, None, None)?;
+                if !l.name.is_empty() {
+                    self.scene.delete_layer(&l.name);
+                }
+                let pat = PsdPattern::from_surface(nm, None, surf);
+                let spec = PsdPatternFillSpec {
+                    pattern_id: pat.pattern_id.clone(),
+                    pattern_name: pat.name.clone(),
+                    bitmap: Some(PatternBitmap(Arc::new(pat.surface.clone()))),
+                    ..Default::default()
+                };
+                self.scene.define_pattern(pat);
+                Ok(spec)
+            }
+            other => Err(format!("Pattern argument must be pattern name/id, layer, or file path, got {other:?}")),
+        }
+    }
     fn eval_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
         match stmt {
             Stmt::DefMacro { name, params, body } => {
@@ -1218,6 +1361,69 @@ impl<'a> EvalEnv<'a> {
                 self.scene.delete_layer(&target);
                 self.locals.remove(&target);
                 Ok(Val::Unit)
+            }
+            "define_pattern" => {
+                let name = args.str_val(0, "name", "Pattern")?;
+                let src_val = args
+                    .get_pos_or_kw(1, "tile")
+                    .ok_or_else(|| "define_pattern() requires a tile layer or image path as argument 2".to_string())?;
+                let w_opt = args.kw_only("w").map(val_as_f32).transpose()?.map(|v| v.max(1.0) as u32);
+                let h_opt = args.kw_only("h").map(val_as_f32).transpose()?.map(|v| v.max(1.0) as u32);
+                let id_opt = args
+                    .kw_only("id")
+                    .and_then(|v| if let Val::Str(s) = v { Some(s.clone()) } else { None });
+                let surf = self.materialize_pattern_source(src_val, w_opt, h_opt)?;
+                if let Val::LayerObj(ref l) = src_val {
+                    if !l.name.is_empty() {
+                        self.scene.delete_layer(&l.name);
+                    }
+                }
+                let pat = PsdPattern::from_surface(name, id_opt.as_deref(), surf);
+                let pid = pat.pattern_id.clone();
+                self.scene.define_pattern(pat);
+                Ok(Val::Str(pid))
+            }
+            "pattern_fill" => {
+                let pat_arg = args
+                    .get_pos_or_kw(0, "pattern")
+                    .ok_or_else(|| "pattern_fill() requires pattern name/id, layer, or image path".to_string())?;
+                let w = args
+                    .kw_only("w")
+                    .or_else(|| match args.get_pos_or_kw(1, "w") {
+                        Some(v @ Val::Num(_)) => Some(v),
+                        _ => None,
+                    })
+                    .map(val_as_f32)
+                    .transpose()?
+                    .map(|v| v.max(1.0) as u32)
+                    .unwrap_or_else(|| self.scene.current.width.max(1));
+                let h = args
+                    .kw_only("h")
+                    .or_else(|| match args.get_pos_or_kw(2, "h") {
+                        Some(v @ Val::Num(_)) => Some(v),
+                        _ => None,
+                    })
+                    .map(val_as_f32)
+                    .transpose()?
+                    .map(|v| v.max(1.0) as u32)
+                    .unwrap_or_else(|| self.scene.current.height.max(1));
+                let scale_pct = (args.num(3, "scale", 100.0)? as f32).clamp(1.0, 1000.0);
+                let angle_deg = args.num(4, "angle", 0.0)? as f32;
+                let phase = args.pair_f32(5, "phase", (0.0, 0.0))?;
+                let align_with_layer = args.bool_val(6, "align", true)?;
+                let linked = args.bool_val(7, "linked", true)?;
+                let mut spec = self.resolve_or_register_pattern_spec(pat_arg)?;
+                spec.scale_pct = scale_pct;
+                spec.angle_deg = angle_deg;
+                spec.phase = phase;
+                spec.align_with_layer = align_with_layer;
+                spec.linked = linked;
+                let surf = render_pattern_fill_surface(w, h, 0, 0, None, &spec);
+                let mut lyr = new_layer(LayerKind::Raster, surf);
+                let mut meta = PsdLayerMeta::default();
+                meta.pattern_fill = Some(spec);
+                lyr.psd_meta = Some(Box::new(meta));
+                Ok(Val::LayerObj(Box::new(lyr)))
             }
             "import_psd" => {
                 let rel = args.str_val(0, "path", "")?;
@@ -2072,7 +2278,21 @@ impl<'a> EvalEnv<'a> {
                     .transpose()?
                     .unwrap_or(a)
                     .clamp(0.0, 1.0);
-                let fill = if let Some(stops_val) = args.kw_only("stops") {
+                let fill = if let Some(pat_val) = args.kw_only("pattern") {
+                    let mut pspec = self.resolve_or_register_pattern_spec(pat_val)?;
+                    if let Some(sc) = args.kw_only("pat_scale").or_else(|| args.kw_only("scale")) {
+                        pspec.scale_pct = val_as_f32(sc)?.clamp(1.0, 1000.0);
+                    }
+                    if let Some(ang) = args.kw_only("pat_angle").or_else(|| args.kw_only("angle")) {
+                        pspec.angle_deg = val_as_f32(ang)?;
+                    }
+                    if let Some(Val::Tuple(p) | Val::List(p)) = args.kw_only("pat_phase").or_else(|| args.kw_only("phase")) {
+                        if p.len() == 2 {
+                            pspec.phase = (val_as_f32(&p[0])?, val_as_f32(&p[1])?);
+                        }
+                    }
+                    StyleFill::Pattern(pspec)
+                } else if let Some(stops_val) = args.kw_only("stops") {
                     let angle_deg = args.kw_only("angle").map(val_as_f32).transpose()?.unwrap_or(90.0);
                     let kind = parse_grad_kind_str(
                         &args
@@ -2110,6 +2330,28 @@ impl<'a> EvalEnv<'a> {
                     blend_mode,
                     color: PremulRgba::from_straight_linear(r, g, b, 1.0),
                     opacity,
+                });
+            }
+            "fx_pattern_overlay" => {
+                let pat_val = args
+                    .get_pos_or_kw(0, "pattern")
+                    .ok_or_else(|| "fx_pattern_overlay() requires pattern name/id, layer, or image path".to_string())?;
+                let opacity = (args.num(1, "opacity", 1.0)? as f32).clamp(0.0, 1.0);
+                let blend_mode = BlendMode::parse(&args.str_val(2, "blend", "normal")?)?;
+                let scale_pct = (args.num(3, "scale", 100.0)? as f32).clamp(1.0, 1000.0);
+                let angle_deg = args.num(4, "angle", 0.0)? as f32;
+                let phase = args.pair_f32(5, "phase", (0.0, 0.0))?;
+                let align_with_layer = args.bool_val(6, "align", true)?;
+                let mut spec = self.resolve_or_register_pattern_spec(pat_val)?;
+                spec.scale_pct = scale_pct;
+                spec.angle_deg = angle_deg;
+                spec.phase = phase;
+                spec.align_with_layer = align_with_layer;
+                layer.styles.pattern_overlays.push(PatternOverlayStyle {
+                    enabled: true,
+                    blend_mode,
+                    opacity,
+                    spec,
                 });
             }
             "fx_grad_overlay" => {
@@ -2193,6 +2435,10 @@ impl<'a> EvalEnv<'a> {
                 });
             }
             "bake_styles" => {
+                if let Some(ref mut meta) = layer.psd_meta {
+                    meta.pattern_fill = None;
+                    meta.pattern_user_mask = None;
+                }
                 layer.bake_styles_with_doc(
                     self.scene.current.width,
                     self.scene.current.height,
@@ -2266,6 +2512,20 @@ impl<'a> EvalEnv<'a> {
                 };
                 let invert = args.bool_val(1, "invert", false)?;
                 let feather = args.num(2, "feather", 0.0)? as f32;
+                if let Some(ref mut meta) = layer.psd_meta {
+                    if meta.pattern_fill.is_some() {
+                        let base_white = TileSurface::new_filled(
+                            layer.surface.width.max(1),
+                            layer.surface.height.max(1),
+                            PremulRgba([1.0, 1.0, 1.0, 1.0]),
+                        );
+                        let mut new_um = apply_mask(&base_white, &mask_surf, invert, feather);
+                        if let Some(ref prev_um) = meta.pattern_user_mask {
+                            new_um = apply_mask(&prev_um.0, &new_um, false, 0.0);
+                        }
+                        meta.pattern_user_mask = Some(PatternBitmap(Arc::new(new_um)));
+                    }
+                }
                 layer.surface = apply_mask(&layer.surface, &mask_surf, invert, feather);
             }
             "levels" => {
@@ -2429,6 +2689,19 @@ impl<'a> EvalEnv<'a> {
                 paint_convolve_or_erase(&mut layer.surface, &chains, r, hard, amt, "erase", &mut layer.telemetry);
             }
             other => return Err(format!("Unknown pipe operator '{other}'")),
+        }
+        if matches!(
+            op,
+            "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "perspective"
+                | "chroma_key" | "wand_cut" | "color_cut" | "grow" | "shrink" | "border"
+                | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain"
+                | "blur" | "sharpen" | "shadow" | "stroke_out"
+                | "stroke" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
+        ) {
+            if let Some(ref mut meta) = layer.psd_meta {
+                meta.pattern_fill = None;
+                meta.pattern_user_mask = None;
+            }
         }
         Ok(layer)
     }
@@ -2855,4 +3128,46 @@ exp_boost = adj_exposure(exp=0.15, offset=0.0, gamma=1.0)
         let px_left = flat.get(75, 80).to_perceptual_srgba();
         assert!(px_left[2] > px_left[0] + 0.45, "Expected mixr R<->B swap to turn red into blue, got {px_left:?}");
     }
+
+    #[test]
+    fn strata_pipe_v09_patterns_ptfl_overlay_stroke_and_psb_roundtrip_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(240, 180, bg="#0b1020", safe=16, ppi=300)
+tile = group([
+    layer(16, 16, fill="#1e293b"),
+    layer(8, 8, fill="#f43f5e"),
+    layer(8, 8, fill="#38bdf8") | move(8, 8)
+])
+define_pattern("NeonCheck", tile, w=16, h=16, id="a1b2c3d4-e5f6-4789-8abc-def012345678")
+
+bg_pat = pattern_fill("NeonCheck", scale=100, angle=0, phase=(4, 4)) | vmask(vmask_rect(12, 12, 216, 156, radius=20))
+badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_overlay("NeonCheck", opacity=0.85, blend="normal", scale=150, angle=25) | fx_stroke(size=6, pos="outside", pattern="NeonCheck", pat_scale=100)
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.9 pipe script failed");
+        assert_eq!(report.visible_layers, 2);
+        assert_eq!(scene.current.patterns.len(), 1);
+        assert_eq!(scene.current.patterns[0].name, "NeonCheck");
+
+        // Export to 64-bit PSB (`version = 2`) and re-decode!
+        let (psb_bytes, _) = strata_core::encode_scene_by_ext(&scene, "psb", false, 90).expect("export .psb");
+        let doc = strata_core::decode_psd_bytes(&psb_bytes, Path::new("v09_pipe.psb")).expect("decode v09_pipe.psb");
+        assert_eq!(doc.version, 2);
+        assert_eq!(doc.patterns.len(), 1);
+        assert_eq!(doc.layers.len(), 2);
+        assert!(doc.layers[0].psd_meta.as_ref().unwrap().pattern_fill.is_some());
+        assert!(doc.layers[0].vector_mask.is_some());
+        assert_eq!(doc.layers[1].styles.pattern_overlays.len(), 1);
+        assert!(matches!(doc.layers[1].styles.strokes[0].fill, StyleFill::Pattern(_)));
+
+        // Compare flattened scene vs PSB-reloaded composite!
+        let orig_flat = scene.flatten();
+        let reload_flat = doc.composite_surface();
+        // Inside `bg_pat` at `(20, 20)` (`phase = (4, 4)` -> `(16, 16) mod 16 = (0, 0)` -> `#f43f5e` Rose Red!)
+        let p_orig = orig_flat.get(20, 20).to_srgb8_dithered(0, 0).0;
+        let p_reload = reload_flat.get(20, 20).to_srgb8_dithered(0, 0).0;
+        assert!(p_orig[0] > 220 && p_reload[0] > 220, "orig={p_orig:?}, reload={p_reload:?}");
+        assert!((i32::from(p_orig[0]) - i32::from(p_reload[0])).abs() <= 2);
+    }
 }
+

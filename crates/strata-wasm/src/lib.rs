@@ -291,7 +291,7 @@ pub unsafe extern "C" fn strata_tx(
     })
 }
 
-/// Encode scene to binary format (`png`, `jpg`, `webp`, `psd`, `svg`, `gbr`) in memory.
+/// Encode scene to binary format (`png`, `jpg`, `webp`, `psd`, `psb`, `svg`, `gbr`) in memory.
 ///
 /// # Safety
 /// `ext_ptr` must be valid for `ext_len` bytes.

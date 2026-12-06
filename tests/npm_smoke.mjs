@@ -11,7 +11,7 @@ mkdirSync(tmpOut, { recursive: true });
 
 // 1. Direct WASM SDK smoke test (PSD Adjustment Layers `levl`/`curv`/`hue2`/`blnc` + `vmsk` Bezier Vector Mask + `lfx2` Styles!)
 const strata = await loadStrata();
-assert.ok(strata.spec().includes("Strata-Pipe v0.8"));
+assert.ok(strata.spec().includes("Strata-Pipe v0.9"));
 assert.ok(strata.spec("psd").includes("vmsk"));
 
 const svgStar = new TextEncoder().encode(
@@ -54,7 +54,29 @@ assert.equal(Buffer.from(webpBytes.slice(8, 12)).toString("ascii"), "WEBP");
 
 const psdBytes = sess.exportBytes("psd");
 assert.equal(Buffer.from(psdBytes.slice(0, 4)).toString("ascii"), "8BPS");
+assert.equal(psdBytes[5], 1);
+const psbBytes = sess.exportBytes("psb");
+assert.equal(Buffer.from(psbBytes.slice(0, 4)).toString("ascii"), "8BPS");
+assert.equal(psbBytes[5], 2);
 sess.dispose();
+
+// 1c. Test v0.9 `define_pattern` + `pattern_fill` (`PtFl`) + `fx_pattern_overlay` -> `.psb` round-trip in WASM!
+const sessPat = strata.createSession();
+const patSum = sessPat.eval(`
+  canvas(240, 160, bg="#0b1020", safe=16)
+  t = group([layer(12, 12, fill="#1e293b"), layer(6, 6, fill="#f43f5e")])
+  define_pattern("MiniPat", t, w=12, h=12)
+  背景格纹 = pattern_fill("MiniPat", scale=100, phase=(2, 2))
+  卡片 = rect(120, 72, radius=14, fill="#ffffff") | place(60, 44) | fx_pattern_overlay("MiniPat", opacity=0.8)
+`);
+assert.ok(patSum.includes("OVF=0.0%") && patSum.includes("pattern_overlay"), `Unexpected pattern summary: ${patSum}`);
+const patPsb = sessPat.exportBytes("psb");
+strata.putAsset("pat_v09.psb", patPsb);
+sessPat.dispose();
+const sessPatReload = strata.createSession();
+const patReloadSum = sessPatReload.eval('import_psd("pat_v09.psb")');
+assert.ok(patReloadSum.includes("背景格纹") && patReloadSum.includes("卡片"), `Expected reloaded PSB pattern layers: ${patReloadSum}`);
+sessPatReload.dispose();
 
 // 1b. Re-import `.psd` (preserving `curv` Adjustment Layer + `vmsk` Bezier donut + `lfx2` Styles + `luni` Unicode) in fresh WASM session!
 strata.putAsset("roundtrip_v07.psd", psdBytes);
@@ -84,7 +106,7 @@ const sendRpc = (obj) =>
   });
 
 const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-assert.equal(initResp.result.serverInfo.version, "0.8.0");
+assert.equal(initResp.result.serverInfo.version, "0.9.0");
 
 const outWebpPath = new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url).pathname;
 const evalResp = await sendRpc({

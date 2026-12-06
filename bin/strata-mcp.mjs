@@ -24,7 +24,7 @@ function toolsSchema() {
   return [
     {
       name: "eval",
-      description: `Run Strata-Pipe v0.8 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.svg + inline image).\n${specPipe}`,
+      description: `Run Strata-Pipe v0.9 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.psb/.svg + inline image).\n${specPipe}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -66,7 +66,7 @@ function toolsSchema() {
     },
     {
       name: "export",
-      description: "Export scene to .png, .jpg/.jpeg, .webp, RLE .psd (8BPS), .gbr, or .svg.",
+      description: "Export scene to .png, .jpg/.jpeg, .webp, RLE .psd (v1) / 64-bit .psb (v2), .gbr, or .svg.",
       inputSchema: {
         type: "object",
         properties: {

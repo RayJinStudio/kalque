@@ -15,7 +15,7 @@ if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     "strata (WASM) — Pure-Rust headless 2D compositor & brush engine\n" +
       "Usage:\n" +
       "  strata spec [--topic blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n" +
-      "  strata eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|webp|psd|svg|gbr] [script.strata]\n" +
+      "  strata eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|webp|psd|psb|svg|gbr] [script.strata]\n" +
       "  strata lint [--json] [script.strata]"
   );
   process.exit(0);
