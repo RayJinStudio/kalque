@@ -950,6 +950,7 @@ impl PathVal {
 pub struct EvalSession {
     pub scene: CanvasScene,
     pub macros: BTreeMap<String, UserMacro>,
+    locals: BTreeMap<String, Val>,
 }
 
 impl Default for EvalSession {
@@ -957,6 +958,7 @@ impl Default for EvalSession {
         Self {
             scene: CanvasScene::new(),
             macros: BTreeMap::new(),
+            locals: BTreeMap::new(),
         }
     }
 }
@@ -3100,6 +3102,45 @@ fn extract_brush_arg(args: &EvalArgs, pos: usize) -> Result<BrushSpec, String> {
     }
 }
 
+
+/// Fast incremental `Strata-Pipe` execution on a persistent `EvalSession` without running `audit_scene`
+/// (ideal for high-FPS stroke-by-stroke interactive & timelapse rendering).
+pub fn eval_session_fast(
+    session: &mut EvalSession,
+    script: &str,
+    base_dir: &Path,
+) -> Result<(), String> {
+    let mut lexer = Lexer::new(script);
+    let toks = lexer.tokenize()?;
+    let mut parser = Parser::new(toks);
+    let stmts = parser.parse_program()?;
+    let mut locals = std::mem::take(&mut session.locals);
+    let res = (|| -> Result<(), String> {
+        let mut env = EvalEnv {
+            scene: &mut session.scene,
+            macros: &mut session.macros,
+            base_dir: base_dir.to_path_buf(),
+            locals: BTreeMap::new(),
+            call_depth: 0,
+        };
+        std::mem::swap(&mut env.locals, &mut locals);
+        for st in &stmts {
+            let r = env.eval_stmt(st);
+            if r.is_err() {
+                std::mem::swap(&mut env.locals, &mut locals);
+                return r;
+            }
+        }
+        std::mem::swap(&mut env.locals, &mut locals);
+        Ok(())
+    })();
+    session.locals = locals
+        .into_iter()
+        .filter(|(_, v)| !matches!(v, Val::LayerObj(_)))
+        .collect();
+    res
+}
+
 /// Evaluate transactional `Strata-Pipe` code with persistent macros (`session`).
 pub fn eval_session(
     session: &mut EvalSession,
@@ -3116,17 +3157,25 @@ pub fn eval_session(
         let toks = lexer.tokenize()?;
         let mut parser = Parser::new(toks);
         let stmts = parser.parse_program()?;
+        let mut persisted = session.locals.clone();
         let mut env = EvalEnv {
             scene: &mut session.scene,
             macros: &mut session.macros,
             base_dir: base_dir.to_path_buf(),
-            locals: BTreeMap::new(),
+            locals: std::mem::take(&mut persisted),
             call_depth: 0,
         };
         for st in &stmts {
             env.eval_stmt(st)?;
         }
-        Ok(audit_scene(env.scene))
+        let next_locals: BTreeMap<String, Val> = env
+            .locals
+            .into_iter()
+            .filter(|(_, v)| !matches!(v, Val::LayerObj(_)))
+            .collect();
+        let rep = audit_scene(env.scene);
+        session.locals = next_locals;
+        Ok(rep)
     })();
 
     match run {
