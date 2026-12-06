@@ -35,7 +35,7 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "eval",
-            "description": format!("Run Strata-Pipe v0.2 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.psd/.svg + inline image).\n{SPEC_PIPE}"),
+            "description": format!("Run Strata-Pipe v0.3 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.psd/.svg + inline image).\n{SPEC_PIPE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -56,7 +56,7 @@ fn tools_schema() -> Value {
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["blend", "color", "text", "mask", "group", "paint", "psd"]
+                        "enum": ["blend", "color", "select", "warp", "text", "mask", "group", "paint", "psd"]
                     },
                     "layer": { "type": "string" },
                     "lint": { "type": "boolean" }

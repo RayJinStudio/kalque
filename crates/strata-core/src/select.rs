@@ -130,7 +130,7 @@ pub fn apply_chroma_key(
             if px.0[3] <= 1e-6 {
                 continue;
             }
-            let [mut r, mut g, mut b, a] = px.to_straight_linear();
+            let [r, mut g, mut b, a] = px.to_straight_linear();
             let cb = rgb_to_cbcr([r, g, b]);
             let dist = (cb[0] - key_cb[0]).hypot(cb[1] - key_cb[1]);
 

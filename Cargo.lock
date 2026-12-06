@@ -254,7 +254,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "strata-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde_json",
  "strata-core",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "strata-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "jpeg-decoder",
@@ -274,14 +274,14 @@ dependencies = [
 
 [[package]]
 name = "strata-lang"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "strata-core",
 ]
 
 [[package]]
 name = "strata-mcp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -291,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "strata-print"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -301,7 +301,7 @@ dependencies = [
 
 [[package]]
 name = "strata-wasm"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",

@@ -1,0 +1,49 @@
+# Strata v0.3 Showcase: Green-Screen Chroma Key + 4-Point Perspective Mockup + Liquify Warp + Color Balance
+canvas(1200, 680, bg="#070b14", safe=48)
+
+# 1. Cinematic Studio Backdrop with Radial Gradient, Liquify Swirl/Push & Film Grain
+backdrop = gradient("radial", w=1200, h=680, from=(820, 340), to=(1200, 680), stops=[(0, "#172554"), (0.55, "#0b1120"), (1, "#050811")])
+  | stroke(spline([(580, 560), (830, 320), (1120, 140)]), brush=brush(r=140, hard=0.1), color="#2563eb66")
+  | warp(spline([(600, 520), (860, 290), (1080, 180)]), r=120, strength=0.65, mode="push")
+  | vignette(strength=0.45, radius=0.68)
+  | grain(amt=0.018, seed=2026)
+
+# 2. Build a crisp 2D Dashboard Screen UI Group, then project it onto a 3D Angled Floating Display via `perspective`!
+ui_screen = group([
+  rect(460, 300, radius=20, fill="#0f172a", stroke="#38bdf8", sw=3) | named("screen_bg") | place(0, 0),
+  gradient("linear", w=460, h=95, from=(0, 0), to=(460, 95), stops=[(0, "#0284c7"), (1, "#4f46e5")])
+    | place(0, 0)
+    | clip_to("screen_bg"),
+  badge_pill("LIVE 3D HOMOGRAPHY", bg="#090d16cc", fg="#7dd3fc", size=13, pad=(12, 5)) | place(24, 22),
+  text("Perspective Warp Engine", font="sans", size=24, weight=700, color="#ffffff") | place(24, 54),
+  rect(195, 145, radius=14, fill="#1e293b", stroke="#334155", sw=1.5) | place(24, 122),
+  rect(195, 145, radius=14, fill="#1e293b", stroke="#334155", sw=1.5) | place(240, 122),
+  text("99.4%", size=34, weight=700, color="#38bdf8") | place(44, 152),
+  text("Matting IoU", size=15, color="#94a3b8") | place(44, 204),
+  text("1.4 MB", size=34, weight=700, color="#34d399") | place(260, 152),
+  text("Static Rust CLI", size=15, color="#94a3b8") | place(260, 204)
+], isolated=true)
+  | perspective([(630, 118), (1115, 186), (1072, 512), (592, 442)])
+  | shadow(blur=34, dx=0, dy=22, color="#000000bb")
+
+# 3. Extract Green-Screen Studio Subject (`greenscreen_orb.jpg`) via Chroma-Key + Despill + Morphological Shrink!
+cutout_orb = open("greenscreen_orb.jpg")
+  | chroma_key(color="#00e61a", tol=0.22, soft=0.09, despill=0.85)
+  | shrink(1.0)
+  | color_balance(shadows=(-0.1, 0.0, 0.18), midtones=(0.0, 0.05, 0.12), highlights=(0.12, 0.08, 0.0))
+  | resize(w=190, filter="lanczos")
+  | place(945, 395)
+  | shadow(blur=26, dx=0, dy=16, color="#000000aa")
+
+# 4. Left-Column Editorial Typography Stack
+tag = badge_pill("STRATA v0.3 · SELECTION + PERSPECTIVE + LIQUIFY", bg="#38bdf822", fg="#38bdf8", stroke="#38bdf8", size=15, pad=(16, 7))
+  | place(at=anchor("top_left_safe"), dx=0, dy=36)
+
+title = text("智能抠图与透视贴图，\n一步合成三维样机。", font="cjk", size=50, weight=700, color="#f8fafc", max_w=520, line_h=1.22)
+  | below(tag, gap=24, align="left")
+
+desc = text("新增绿幕色度键溢色抑制、魔棒连通选区、形态学涨缩、8 自由度单应性透视、液化推涂与 Lanczos-3 采样。", font="cjk", size=20, color="#cbd5e1", max_w=500, line_h=1.42)
+  | below(title, gap=20, align="left")
+
+pills = badge_pill("chroma_key  |  magic_wand  |  perspective  |  warp", bg="#0f172add", fg="#94a3b8", stroke="#334155", size=15, pad=(16, 8))
+  | below(desc, gap=30, align="left")

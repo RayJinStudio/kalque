@@ -1,10 +1,14 @@
 //! `strata-lang` v0.2: Zero-dep `Strata-Pipe` parser & evaluator with `def` macros, `[... for i in ...]` comprehensions, indexing, Layer Groups, and `clip_to`.
 
 use strata_core::filters::{
-    apply_curves, apply_drop_shadow, apply_hsl, apply_levels, apply_mask, apply_outer_stroke,
-    apply_temperature, crop_surface, fit_surface, flip_surface, gaussian_blur, resize_bilinear,
-    rotate_surface, unsharp_mask,
+    apply_color_balance, apply_curves, apply_drop_shadow, apply_film_grain, apply_hsl,
+    apply_levels, apply_mask, apply_outer_stroke, apply_temperature, apply_vignette, crop_surface,
+    fit_surface, flip_surface, gaussian_blur, resize_bilinear, rotate_surface, unsharp_mask,
 };
+use strata_core::select::{
+    apply_chroma_key, border_alpha, magic_wand_mask, morph_alpha, select_by_color_mask, wand_cutout,
+};
+use strata_core::warp::{paint_warp, perspective_warp, resize_lanczos3};
 use strata_core::paint::{
     extract_alpha_contours, paint_clone, paint_convolve_or_erase, paint_dodge_burn,
     paint_heal_line, paint_heal_spot, paint_smudge, paint_stroke, sample_arc, sample_catmull_rom,
@@ -23,26 +27,15 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/strata_pipe.gbnf");
 
 /// Concise ~490-token reference embedded directly into `eval` MCP tool description.
-pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.2 (top-left origin, linear-premul RGBA, px default; scalars, macros & layers persist):
-canvas(w, h, bg="#0b1020", safe=48) | name = expr | op (multi-line |; _tmp hidden helper; del("name")).
-Macros & Loops: def f(a, b=1) = expr | [expr for i in range(n)] | [expr for x in list] | list[i] | "a" + str(i)
-Sources & Groups:
-open("img.png|jpg|jpeg") layer(w,h,fill="#rrggbbaa") rect(w,h,radius=0,fill="#fff",stroke=,sw=0) ellipse(rx,ry,fill="#fff")
-gradient("linear"|"radial",w=,h=,from=(x,y),to=(x,y),stops=[(0,"#hex"),(1,"#hex")])
-text("str",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.25,align="left"|"center"|"right")
-badge_pill("str",bg="#38bdf822",fg="#38bdf8",stroke="#38bdf8",size=18,pad=(16,8))
-group([l1, l2, ...], isolated=false)
-Layout, Clipping & Transform (|):
-fit(w,h,mode="cover"|"contain") resize(w=,h=) crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy)
-place(at=anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"left_third"),dx=0,dy=0)
-below(ref,gap=16,align="left") above(ref,gap=16,align="left") beside(ref,gap=16,align="top") inside(ref,pad=20,align="left")
-clip_to(base_layer) opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"hard_light"|"dodge"|"burn"|"diff"|"lch_color") mask(m,invert=false,feather=0)
-Filters & Paint (|):
-levels(black=0,gamma=1.0,white=255) curves([(0,0),(128,128),(255,255)]) hsl(h=0,s=0,l=0) temp(k=0) blur(r) sharpen(amt,r=1.0) shadow(blur=24,dx=0,dy=12,color="#00000088") stroke_out(w,color="#fff")
-brush(r=16,hard=0.5,spacing=0.1,aspect=1.0,angle=0,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc((cx,cy),r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
-stroke(path,brush=,color="#fff",blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0.0,color=,merged=false,taper=(0,0),sym="none")
-heal(at=(x,y),from=(sx,sy),r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=(dx,dy),brush=) dodge(path,r=20,range="highlights",exp=0.3) burn(path,r=20,range="shadows",exp=0.3) convolve(path,mode="blur"|"sharpen",r=12,amt=0.5) erase(path,r=16,hard=0.5,amt=1.0)
-Topics (inspect): blend color text mask group paint psd"##;
+pub const SPEC_PIPE: &str = r##"Strata-Pipe v0.3 (top-left, linear-premul RGBA, px; scalars/macros/layers persist):
+canvas(w,h,bg="#0b1020",safe=48) | name = expr | op (multi-line |; _tmp hidden; del("name")).
+Macros/Loops: def f(a,b=1)=expr | [e for i in range(n)] | list[i] | "a"+str(i) | group([l1,l2],isolated=false)
+Sources: open("p.png|jpg") layer(w,h,fill=) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=[(0,"#hex"),...]) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6))
+Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg) flip("x"|"y") move(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left") beside(ref,gap=16) inside(ref,pad=20) named("id") clip_to(base) opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") mask(m,invert=false,feather=0) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) grow(px) shrink(px) border(px)
+Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=)
+brush(r=16,hard=0.5,spacing=0.1,aspect=1,angle=0,jitter=0,seed=1) paths: line(a,b) spline([pts]) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all"|"top_left",offset=0)
+stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=,taper=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20,range="highlights",exp=0.3) burn(path,r=20,range="shadows",exp=0.3) convolve(path,mode="blur"|"sharpen",r=12,amt=0.5) erase(path,r=16)
+Topics (inspect): blend color select warp text mask group paint psd"##;
 
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
@@ -56,6 +49,11 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "stroke" => Some("stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"mandala:8\")"),
         "heal" => Some("heal(at=(x, y), from=(src_x, src_y), r=16)"),
         "along_alpha" => Some("along_alpha(side=\"all\"|\"top_left\"|\"top\"|\"bottom\"|\"left\"|\"right\", offset=-2)"),
+        "perspective" => Some("layer | perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])  # [TL, TR, BR, BL] canvas quad"),
+        "chroma_key" => Some("layer | chroma_key(color=\"#00ff00\", tol=0.20, soft=0.08, despill=0.8)"),
+        "wand_cut" | "magic_wand" => Some("layer | wand_cut((seed_x, seed_y), tol=0.12, feather=1.0)"),
+        "warp" => Some("layer | warp(spline([...]), r=40, strength=0.6, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")"),
+        "color_balance" => Some("layer | color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))"),
         _ => None,
     }
 }
@@ -69,7 +67,9 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
         "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
         "paint" => Ok("Paint & Smudge topic:\n- Brush: brush(r=16, hard=0.5, spacing=0.1, aspect=1.0, angle=0, jitter=0.0, seed=1)\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Smudge: Accum_t = rate*Accum_{t-1} + (1-rate)*I_under; flow>0 mixes C_brush (wet mixer).\n- Heal: Red-Black Gauss-Seidel SOR Laplace solver (Delta R = 0)."),
         "psd" => Ok("PSD & Formats topic:\n- Inputs: `open(\"file.png\")`, `open(\"file.jpg\")` / `.jpeg` (RGB24, Grayscale, CMYK32).\n- Exports: `.png`, `.jpg`/`.jpeg` (configurable quality 1..100), `.svg`, and Adobe Photoshop v1 `.psd` (`8BPS` with layer names, bounds, blend keys, and clipping flags)."),
-        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, text, mask, group, paint, psd")),
+        "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` knocks out contiguous background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
+        "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
+        _ => Err(format!("Unknown spec topic '{topic}'. Available: blend, color, select, warp, text, mask, group, paint, psd")),
     }
 }
 
@@ -1394,7 +1394,14 @@ impl<'a> EvalEnv<'a> {
             }
             "resize" => {
                 let w_opt = args.kw_only("w").or_else(|| args.get_pos_or_kw(0, "w")).map(val_as_f32).transpose()?;
-                let h_opt = args.kw_only("h").or_else(|| args.get_pos_or_kw(1, "h")).map(val_as_f32).transpose()?;
+                let h_opt = args.kw_only("h").or_else(|| {
+                    // Only treat pos 1 as height if it's numeric
+                    match args.get_pos_or_kw(1, "h") {
+                        Some(v @ Val::Num(_)) => Some(v),
+                        _ => None,
+                    }
+                }).map(val_as_f32).transpose()?;
+                let filter = args.str_val(2, "filter", "lanczos")?;
                 let aspect = layer.surface.width as f32 / layer.surface.height.max(1) as f32;
                 let (tw, th) = match (w_opt, h_opt) {
                     (Some(w), Some(h)) => (w as u32, h as u32),
@@ -1402,7 +1409,93 @@ impl<'a> EvalEnv<'a> {
                     (None, Some(h)) => ((h * aspect).round() as u32, h as u32),
                     (None, None) => return Err("resize() requires w= or h=".to_string()),
                 };
-                layer.surface = resize_bilinear(&layer.surface, tw, th);
+                layer.surface = if filter.eq_ignore_ascii_case("bilinear") {
+                    resize_bilinear(&layer.surface, tw, th)
+                } else {
+                    resize_lanczos3(&layer.surface, tw, th)
+                };
+            }
+            "perspective" => {
+                let pts_val = args
+                    .get_pos_or_kw(0, "quad")
+                    .ok_or_else(|| "perspective() requires 4 destination points [(x0,y0),(x1,y1),(x2,y2),(x3,y3)]".to_string())?;
+                let pts = val_as_pt_list(pts_val)?;
+                if pts.len() != 4 {
+                    return Err(format!("perspective() requires exactly 4 quad points, got {}", pts.len()));
+                }
+                let (warped, ox, oy) = perspective_warp(&layer.surface, [pts[0], pts[1], pts[2], pts[3]])?;
+                layer.surface = warped;
+                layer.x = ox;
+                layer.y = oy;
+            }
+            "magic_wand" => {
+                let seed = args.pair_f32(0, "seed", (0.0, 0.0))?;
+                let tol = args.num(1, "tol", 0.12)? as f32;
+                let feather = args.num(2, "feather", 1.0)? as f32;
+                layer.surface = magic_wand_mask(&layer.surface, (seed.0 as i32, seed.1 as i32), tol, feather);
+            }
+            "wand_cut" => {
+                let seed = args.pair_f32(0, "seed", (0.0, 0.0))?;
+                let tol = args.num(1, "tol", 0.12)? as f32;
+                let feather = args.num(2, "feather", 1.0)? as f32;
+                layer.surface = wand_cutout(&layer.surface, (seed.0 as i32, seed.1 as i32), tol, feather);
+            }
+            "select_color" => {
+                let target = args.color(0, "color", Srgb8::WHITE.to_premul_linear())?;
+                let tol = args.num(1, "tol", 0.15)? as f32;
+                let feather = args.num(2, "feather", 1.0)? as f32;
+                layer.surface = select_by_color_mask(&layer.surface, target, tol, feather);
+            }
+            "color_cut" => {
+                let target = args.color(0, "color", Srgb8::WHITE.to_premul_linear())?;
+                let tol = args.num(1, "tol", 0.15)? as f32;
+                let feather = args.num(2, "feather", 1.0)? as f32;
+                let m = select_by_color_mask(&layer.surface, target, tol, feather);
+                layer.surface = apply_mask(&layer.surface, &m, true, 0.0);
+            }
+            "chroma_key" => {
+                let key = args.color(0, "color", Srgb8([0, 255, 0, 255]).to_premul_linear())?;
+                let tol = args.num(1, "tol", 0.20)? as f32;
+                let soft = args.num(2, "soft", 0.08)? as f32;
+                let despill = args.num(3, "despill", 0.80)? as f32;
+                layer.surface = apply_chroma_key(&layer.surface, key, tol, soft, despill);
+            }
+            "grow" => {
+                let px = args.req_num(0, "px")? as f32;
+                layer.surface = morph_alpha(&layer.surface, px.max(0.0));
+            }
+            "shrink" => {
+                let px = args.req_num(0, "px")? as f32;
+                layer.surface = morph_alpha(&layer.surface, -px.max(0.0));
+            }
+            "border" => {
+                let px = args.req_num(0, "px")? as f32;
+                let col = args.opt_color("color")?;
+                layer.surface = border_alpha(&layer.surface, px, col);
+            }
+            "color_balance" => {
+                let sh = parse_rgb_triplet(args.kw_only("shadows"))?;
+                let mid = parse_rgb_triplet(args.kw_only("midtones"))?;
+                let hi = parse_rgb_triplet(args.kw_only("highlights"))?;
+                let preserve = args.bool_val(3, "preserve_lum", true)?;
+                layer.surface = apply_color_balance(&layer.surface, sh, mid, hi, preserve);
+            }
+            "vignette" => {
+                let strength = args.num(0, "strength", 0.45)? as f32;
+                let radius = args.num(1, "radius", 0.72)? as f32;
+                layer.surface = apply_vignette(&layer.surface, strength, radius);
+            }
+            "grain" => {
+                let amt = args.num(0, "amt", 0.025)? as f32;
+                let seed = args.num(1, "seed", 42.0)? as u64;
+                layer.surface = apply_film_grain(&layer.surface, amt, seed);
+            }
+            "warp" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let r = args.num(1, "r", 36.0)? as f32;
+                let strength = args.num(2, "strength", 0.55)? as f32;
+                let mode = args.str_val(3, "mode", "push")?;
+                paint_warp(&mut layer.surface, &chains, r, strength, &mode, &mut layer.telemetry);
             }
             "crop" => {
                 let x = args.req_num(0, "x")? as i32;
@@ -1639,6 +1732,19 @@ impl<'a> EvalEnv<'a> {
             other => return Err(format!("Unknown pipe operator '{other}'")),
         }
         Ok(layer)
+    }
+}
+
+
+fn parse_rgb_triplet(opt: Option<&Val>) -> Result<[f32; 3], String> {
+    match opt {
+        None => Ok([0.0, 0.0, 0.0]),
+        Some(Val::Tuple(v) | Val::List(v)) if v.len() == 3 => Ok([
+            val_as_f32(&v[0])?.clamp(-1.0, 1.0),
+            val_as_f32(&v[1])?.clamp(-1.0, 1.0),
+            val_as_f32(&v[2])?.clamp(-1.0, 1.0),
+        ]),
+        Some(other) => Err(format!("Expected (cyan_red, magenta_green, yellow_blue) triplet, got {other:?}")),
     }
 }
 

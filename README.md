@@ -1,13 +1,14 @@
-# Strata v0.2 — Pure-Rust Headless 2D Layer Compositor & Brush/Smudge Engine for AI Agents
+# Strata v0.3 — Pure-Rust Headless 2D Layer Compositor, Matting & Brush Engine for AI Agents
 
-Strata rewrites headless GIMP's 2D layer compositing, non-destructive color grading, layer groups, clipping masks, typography layout, wet/dry smudge accumulator, and Laplace seamless spot-healing workflow in pure Rust—replacing the 600 MB+ desktop GUI stack and 807 stateful PDB procedures with `Strata-Pipe` v0.2 (`def` macros + `[... for i in range(n)]` comprehensions), `64x64` CoW tiles, 6 automatic visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`), native PNG/JPEG/PSD/SVG I/O, and a zero-`tokio` 4-tool MCP server (~1.4 MB static binary).
+Strata rewrites headless GIMP's 2D layer compositing, selection/matting, perspective & liquify transforms, non-destructive color grading, layer groups, clipping masks, typography layout, wet/dry smudge accumulator, and Laplace seamless spot-healing workflow in pure Rust—replacing the 600 MB+ desktop GUI stack and 807 stateful PDB procedures with `Strata-Pipe` v0.3, `64x64` CoW tiles, 6 automatic visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`), native PNG/JPEG/PSD/SVG I/O, and a zero-`tokio` 4-tool MCP server (~1.4 MB static binary).
 
-## What's New in v0.2.0
+## Key Capabilities Through v0.3.0
 
-- **Parametric Macros & List Comprehensions (`strata-lang`)**: Define reusable components with `def card(i, title="Pro") = ...`, iterate with `[card(i, labels[i]) for i in range(3)]`, index lists (`labels[i]`), and concatenate strings (`"0" + str(i + 1)`).
-- **Layer Groups (`group([...], isolated=false|true)`)**: Supports both GIMP/Photoshop **Pass-Through** groups (`isolated=false`) and **Isolated** groups (`isolated=true`), plus whole-group transforms (`place`, `move`, `below`) and group-level raster filters (`shadow`, `blur`).
-- **Non-Destructive Clipping Masks (`layer | clip_to(base)`)**: True Porter-Duff Src-Atop alpha-locked clipping stacks (also exported with Photoshop `8BPS` clipping byte `1` in `.psd` files).
-- **Pure-Rust JPEG Read & Write**: Magic-byte auto-detecting `open("photo.jpg|.jpeg|.png")` (supporting RGB24, Grayscale L8, and CMYK32 JPEGs) and configurable `--quality 1..100` `.jpg` export across CLI and MCP.
+- **Selection, Chroma-Key Matting & Morphology (`select.rs`)**: Green/blue-screen `chroma_key` with CbCr soft ramp & color-spill suppression (`despill`), contiguous `magic_wand` / `wand_cut`, global `select_color` / `color_cut`, and morphological `grow`, `shrink`, and `border`.
+- **3D Perspective Homography, Liquify Warp & Lanczos-3 (`warp.rs`)**: Exact 8-DOF 4-point `perspective([tl, tr, br, bl])` mockup projection, fold-free inverse-displacement `warp` liquify brush (`push`, `bloat`, `pinch`, `swirl`), and separable 2-pass `resize(..., filter="lanczos")`.
+- **Studio Tonal & Lens Grading (`filters.rs`)**: Luminance-preserving 3-zone `color_balance`, `levels`, `curves`, `hsl`, `temp`, radial `vignette`, and deterministic film `grain`.
+- **Macros, Comprehensions, Layer Groups & Clipping Masks (`strata-lang` & `scene.rs`)**: `def` parametric macros, `[... for i in range(n)]`, Pass-Through & Isolated `group([...])`, and Porter-Duff Src-Atop `clip_to` stacks exported with native Photoshop `8BPS` clipping flags.
+- **Headless Paint & Retouch (`paint.rs`)**: Wet/dry `smudge` accumulator, Red-Black Gauss-Seidel SOR Laplace `heal`, `along_alpha` contour strokes, `dodge`/`burn`, `convolve`, and mandala symmetry.
 
 ## Build & Run
 
@@ -16,8 +17,8 @@ cargo test --workspace
 cargo build --profile static-release
 
 ./target/static-release/strata eval --strict --quality 92 \
-  --out v02_showcase.png \
-  --out v02_showcase.jpg \
-  --out v02_showcase.psd \
-  examples/v02_grid_clipping.strata
+  --out v03_mockup.png \
+  --out v03_mockup.jpg \
+  --out v03_mockup.psd \
+  examples/v03_mockup_matting.strata
 ```

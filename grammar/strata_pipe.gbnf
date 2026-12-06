@@ -1,4 +1,4 @@
-# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.2
+# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Strata-Pipe v0.3
 # Guarantees 0% syntax errors under grammar-constrained LLM generation.
 
 root           ::= ws-nl (stmt (nl stmt)*)? ws-nl
@@ -29,11 +29,12 @@ tuple-or-paren ::= "(" ws-nl (expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl 
 list-lit       ::= "[" ws-nl (list-comp | expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl "]"
 list-comp      ::= expr [ \t\r\n]+ "for" [ \t\r\n]+ ident [ \t\r\n]+ "in" [ \t\r\n]+ expr
 
-pipe-op        ::= "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "move" | "translate" | "place"
+pipe-op        ::= "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "move" | "translate" | "place" | "perspective"
                  | "named" | "below" | "above" | "beside" | "inside" | "clip_to"
                  | "opacity" | "blend" | "mask"
-                 | "levels" | "curves" | "hsl" | "temp" | "blur" | "sharpen" | "shadow" | "stroke_out"
-                 | "stroke" | "smudge" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
+                 | "magic_wand" | "wand_cut" | "select_color" | "color_cut" | "chroma_key" | "grow" | "shrink" | "border"
+                 | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain" | "blur" | "sharpen" | "shadow" | "stroke_out"
+                 | "stroke" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
 
 ident          ::= [a-zA-Z_] [a-zA-Z0-9_]*
 number         ::= ([0-9]+ ("." [0-9]*)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?

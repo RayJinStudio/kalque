@@ -1,7 +1,8 @@
-//! Geometric transforms, non-destructive color grading, separable Gaussian blur, shadows & masks.
+//! Geometric transforms, non-destructive color grading (`levels`, `curves`, `color_balance`, `vignette`, `grain`), Gaussian blur, shadows & masks.
 
 use crate::color::{BlendMode, PremulRgba};
 use crate::tile::TileSurface;
+use crate::warp::resize_lanczos3;
 
 pub fn resize_bilinear(src: &TileSurface, target_w: u32, target_h: u32) -> TileSurface {
     let tw = target_w.max(1);
@@ -34,7 +35,7 @@ pub fn fit_surface(src: &TileSurface, box_w: u32, box_h: u32, cover: bool) -> Ti
     };
     let rw = ((src.width as f32 * scale).round() as u32).max(1);
     let rh = ((src.height as f32 * scale).round() as u32).max(1);
-    let scaled = resize_bilinear(src, rw, rh);
+    let scaled = resize_lanczos3(src, rw, rh);
     if cover {
         let ox = (rw as i32 - bw as i32) / 2;
         let oy = (rh as i32 - bh as i32) / 2;
@@ -141,7 +142,6 @@ pub fn apply_curves(src: &TileSurface, points: &[(f32, f32)]) -> TileSurface {
             if v >= w[0].0 && v <= w[1].0 {
                 let span = (w[1].0 - w[0].0).max(1e-5);
                 let t = (v - w[0].0) / span;
-                // Smoothstep blend for organic S-curve response
                 let st = t * t * (3.0 - 2.0 * t);
                 let lin = w[0].1 + (w[1].1 - w[0].1) * t;
                 let sm = w[0].1 + (w[1].1 - w[0].1) * st;
@@ -151,6 +151,108 @@ pub fn apply_curves(src: &TileSurface, points: &[(f32, f32)]) -> TileSurface {
         v
     };
     map_straight_rgb(src, |[r, g, b]| [eval_lut(r), eval_lut(g), eval_lut(b)])
+}
+
+/// 3-Zone Color Balance (`shadows`, `midtones`, `highlights` Cyan-Red, Magenta-Green, Yellow-Blue in `-1.0..1.0`)
+/// with perceptual luminance preservation matching GIMP's `gimpoperationcolorbalance.c`.
+pub fn apply_color_balance(
+    src: &TileSurface,
+    shadows: [f32; 3],
+    midtones: [f32; 3],
+    highlights: [f32; 3],
+    preserve_lum: bool,
+) -> TileSurface {
+    map_straight_rgb(src, |[r, g, b]| {
+        let lum_in = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let p_lum = lum_in.sqrt();
+        let w_s = (1.0 - p_lum * 1.6).clamp(0.0, 1.0);
+        let w_h = ((p_lum - 0.38) * 1.6).clamp(0.0, 1.0);
+        let w_m = (1.0 - (p_lum - 0.5).abs() * 1.8).clamp(0.0, 1.0);
+
+        let mut nr = (r + 0.28 * (shadows[0] * w_s + midtones[0] * w_m + highlights[0] * w_h)).clamp(0.0, 1.0);
+        let mut ng = (g + 0.28 * (shadows[1] * w_s + midtones[1] * w_m + highlights[1] * w_h)).clamp(0.0, 1.0);
+        let mut nb = (b + 0.28 * (shadows[2] * w_s + midtones[2] * w_m + highlights[2] * w_h)).clamp(0.0, 1.0);
+
+        if preserve_lum {
+            let lum_out = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+            if lum_out > 1e-5 {
+                let scale = lum_in / lum_out;
+                nr = (nr * scale).clamp(0.0, 1.0);
+                ng = (ng * scale).clamp(0.0, 1.0);
+                nb = (nb * scale).clamp(0.0, 1.0);
+            }
+        }
+        [nr, ng, nb]
+    })
+}
+
+/// Apply radial lens vignette (`strength` in `0..1`, `radius` inner clear fraction `0.1..1.5`).
+pub fn apply_vignette(src: &TileSurface, strength: f32, radius: f32) -> TileSurface {
+    let str_c = strength.clamp(0.0, 1.0);
+    let r_in = radius.clamp(0.05, 1.4);
+    let cx = src.width as f32 * 0.5;
+    let cy = src.height as f32 * 0.5;
+    let inv_rx = 1.0 / cx.max(1.0);
+    let inv_ry = 1.0 / cy.max(1.0);
+
+    let mut out = TileSurface::new(src.width, src.height);
+    for y in 0..src.height as i32 {
+        let dy = (y as f32 + 0.5 - cy) * inv_ry;
+        for x in 0..src.width as i32 {
+            let px = src.get(x, y);
+            if px.0[3] <= 1e-6 {
+                continue;
+            }
+            let dx = (x as f32 + 0.5 - cx) * inv_rx;
+            let d = dx.hypot(dy);
+            let t = ((d - r_in) / (1.42 - r_in).max(0.15)).clamp(0.0, 1.0);
+            let falloff = 1.0 - str_c * t * t * (3.0 - 2.0 * t);
+            let [r, g, b, a] = px.to_straight_linear();
+            out.set(x, y, PremulRgba::from_straight_linear(r * falloff, g * falloff, b * falloff, a));
+        }
+    }
+    out
+}
+
+/// Apply deterministic film grain (`amount` in `0..0.5`, seeded per pixel).
+pub fn apply_film_grain(src: &TileSurface, amount: f32, seed: u64) -> TileSurface {
+    let amt = amount.clamp(0.0, 0.5);
+    if amt <= 1e-5 {
+        return src.clone();
+    }
+    let mut out = TileSurface::new(src.width, src.height);
+    for y in 0..src.height as i32 {
+        for x in 0..src.width as i32 {
+            let px = src.get(x, y);
+            if px.0[3] <= 1e-6 {
+                continue;
+            }
+            // Fast 2D integer hash -> [-1, 1]
+            let mut h = seed
+                ^ ((x as u64).wrapping_mul(0x517C_C1B7_2722_0A95))
+                ^ ((y as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            h ^= h >> 30;
+            h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            h ^= h >> 27;
+            h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+            h ^= h >> 31;
+            let noise = ((h >> 40) as f32 / ((1_u32 << 23) as f32)) - 1.0;
+            let [r, g, b, a] = px.to_straight_linear();
+            let lum_scale = (0.2126 * r + 0.7152 * g + 0.0722 * b).sqrt().max(0.12);
+            let n = noise * amt * lum_scale;
+            out.set(
+                x,
+                y,
+                PremulRgba::from_straight_linear(
+                    (r + n).clamp(0.0, 1.0),
+                    (g + n).clamp(0.0, 1.0),
+                    (b + n).clamp(0.0, 1.0),
+                    a,
+                ),
+            );
+        }
+    }
+    out
 }
 
 /// Apply HSL shift (`hue_deg` in -180..180, `sat_delta` in -1..1, `light_delta` in -1..1).

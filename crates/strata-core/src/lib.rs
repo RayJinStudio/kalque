@@ -1,4 +1,4 @@
-//! `strata-core`: Pure-Rust linear-light CoW tile compositor, groups, clipping masks, typography & brush/smudge/heal kernel.
+//! `strata-core` v0.3: Pure-Rust linear-light CoW tile compositor, selection/matting, perspective/liquify warp, groups, clipping masks, typography & brush/smudge/heal kernel.
 
 pub mod color;
 pub mod export;
@@ -6,9 +6,11 @@ pub mod filters;
 pub mod lint;
 pub mod paint;
 pub mod scene;
+pub mod select;
 pub mod shapes;
 pub mod text;
 pub mod tile;
+pub mod warp;
 
 pub use color::{wcag_contrast_ratio, BlendMode, PremulRgba, Srgb8};
 pub use export::{
@@ -74,7 +76,6 @@ mod tests {
         scene.current.height = 100;
         scene.current.bg_color = PremulRgba::TRANSPARENT;
 
-        // Base circle centered around (30..72, 30..72)
         scene.upsert_layer(Layer {
             name: "mask_disc".to_string(),
             kind: LayerKind::Shape,
@@ -89,7 +90,6 @@ mod tests {
             telemetry: PaintTelemetry::default(),
         });
 
-        // Full-canvas bright red layer clipped to `mask_disc`
         scene.upsert_layer(Layer {
             name: "clipped_red".to_string(),
             kind: LayerKind::Raster,
@@ -105,11 +105,56 @@ mod tests {
         });
 
         let flat = scene.flatten();
-        // Outside the disc at (5, 5) MUST remain 100% transparent!
-        assert!(flat.get(5, 5).0[3] < 1e-5, "Clipped layer leaked outside base mask!");
-        // Inside the disc center at (50, 50) MUST be bright red!
+        assert!(flat.get(5, 5).0[3] < 1e-5);
         let center = flat.get(50, 50).to_straight_linear();
         assert!(center[0] > 0.9 && center[1] < 0.05 && center[3] > 0.99);
+    }
+
+    #[test]
+    fn magic_wand_chroma_key_and_morph_work() {
+        // Green screen background with a red subject square `[20..44, 20..44]`
+        let green = Srgb8([0, 235, 20, 255]).to_premul_linear();
+        let red = Srgb8([220, 40, 50, 255]).to_premul_linear();
+        let mut surf = TileSurface::new_filled(64, 64, green);
+        for y in 20..44 {
+            for x in 20..44 {
+                surf.set(x, y, red);
+            }
+        }
+
+        let keyed = select::apply_chroma_key(&surf, green, 0.18, 0.06, 0.8);
+        assert!(keyed.get(2, 2).0[3] < 1e-4, "Green screen corner should be transparent");
+        assert!(keyed.get(32, 32).0[3] > 0.99, "Red subject center should remain opaque");
+
+        let cut = select::wand_cutout(&surf, (0, 0), 0.15, 0.0);
+        assert!(cut.get(5, 5).0[3] < 1e-4);
+        assert!(cut.get(32, 32).0[3] > 0.99);
+
+        let shrunk = select::morph_alpha(&cut, -2.0);
+        assert!(shrunk.get(20, 20).0[3] < 1e-4, "Erosion should shave 2px border");
+        assert!(shrunk.get(32, 32).0[3] > 0.99);
+    }
+
+    #[test]
+    fn perspective_homography_and_liquify_warp_work() {
+        let src = TileSurface::new_filled(80, 60, Srgb8([56, 189, 248, 255]).to_premul_linear());
+        let quad = [(100.0, 50.0), (220.0, 70.0), (200.0, 180.0), (90.0, 160.0)];
+        let (warped, ox, oy) = warp::perspective_warp(&src, quad).expect("Homography failed");
+        assert_eq!((ox, oy), (90, 50));
+        // Midpoint inside quad should be opaque cyan; top-left of bbox outside slanted top edge should be transparent
+        assert!(warped.get(155 - ox, 115 - oy).0[3] > 0.98);
+        assert!(warped.get(215 - ox, 52 - oy).0[3] < 0.05);
+
+        // Liquify push brush moves pixels smoothly without NaNs
+        let mut canvas = TileSurface::new(100, 100);
+        for y in 40..60 {
+            for x in 40..60 {
+                canvas.set(x, y, Srgb8::WHITE.to_premul_linear());
+            }
+        }
+        let mut tel = PaintTelemetry::default();
+        warp::paint_warp(&mut canvas, &[vec![(50.0, 50.0), (70.0, 50.0)]], 24.0, 0.8, "push", &mut tel);
+        assert!(canvas.get(64, 50).0[3] > 0.5, "Liquify push should displace white square rightward");
     }
 
     #[test]
