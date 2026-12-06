@@ -2294,36 +2294,41 @@ impl<'a> EvalEnv<'a> {
                 layer.surface = rotate_surface(&layer.surface, deg);
             }
             "place" => {
-                if let Some(at_val) = args.get_pos_or_kw(0, "at") {
+                let cw = self.scene.current.width;
+                let ch = self.scene.current.height;
+                let (target_x, target_y, is_bbox_target) = if let Some(at_val) = args.get_pos_or_kw(0, "at") {
                     match at_val {
                         Val::Anchor(anc) | Val::Str(anc) => {
                             let dx = args.num(1, "dx", 0.0)? as i32;
                             let dy = args.num(2, "dy", 0.0)? as i32;
                             let (px, py) = self.scene.resolve_layer_anchor(&layer, anc, dx, dy)?;
-                            layer.x = px;
-                            layer.y = py;
+                            (px, py, false)
                         }
                         Val::Tuple(pt) if pt.len() == 2 => {
-                            let [cur_bx, cur_by, _, _] = layer.canvas_bbox();
-                            let local_bx = cur_bx - layer.x;
-                            let local_by = cur_by - layer.y;
-                            layer.x = val_as_f32(&pt[0])? as i32 - local_bx;
-                            layer.y = val_as_f32(&pt[1])? as i32 - local_by;
+                            (val_as_f32(&pt[0])? as i32, val_as_f32(&pt[1])? as i32, true)
                         }
                         Val::Num(nx) => {
-                            let [cur_bx, cur_by, _, _] = layer.canvas_bbox();
-                            let local_bx = cur_bx - layer.x;
-                            let local_by = cur_by - layer.y;
-                            layer.x = *nx as i32 - local_bx;
-                            layer.y = args.req_num(1, "y")? as i32 - local_by;
+                            (*nx as i32, args.req_num(1, "y")? as i32, true)
                         }
                         other => return Err(format!("Invalid place() target {other:?}")),
                     }
                 } else {
-                    let x = args.req_num(0, "x")? as i32;
-                    let y = args.req_num(1, "y")? as i32;
-                    layer.x = x;
-                    layer.y = y;
+                    (args.req_num(0, "x")? as i32, args.req_num(1, "y")? as i32, false)
+                };
+                if matches!(layer.kind, LayerKind::Group { .. }) && layer.surface.allocated_tile_count() == 0 {
+                    let [cur_bx, cur_by, _, _] = layer.canvas_bbox_with_doc(cw, ch);
+                    let dx = if is_bbox_target { target_x - cur_bx } else { target_x - layer.x - cur_bx };
+                    let dy = if is_bbox_target { target_y - cur_by } else { target_y - layer.y - cur_by };
+                    layer.translate_on_canvas(dx, dy, cw, ch);
+                } else if is_bbox_target {
+                    let [cur_bx, cur_by, _, _] = layer.canvas_bbox_with_doc(cw, ch);
+                    let local_bx = cur_bx - layer.x;
+                    let local_by = cur_by - layer.y;
+                    layer.x = target_x - local_bx;
+                    layer.y = target_y - local_by;
+                } else {
+                    layer.x = target_x;
+                    layer.y = target_y;
                 }
             }
             "below" | "above" | "beside" | "inside" => {
@@ -2672,7 +2677,20 @@ impl<'a> EvalEnv<'a> {
                 };
             }
             "color_tag" => {
-                let tag = args.req_num(0, "tag")?.clamp(0.0, 7.0) as u16;
+                let tag: u16 = match args.get_pos_or_kw(0, "tag") {
+                    Some(Val::Num(n)) => (*n).clamp(0.0, 7.0) as u16,
+                    Some(Val::Str(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                        "red" => 1,
+                        "orange" => 2,
+                        "yellow" => 3,
+                        "green" => 4,
+                        "blue" | "cyan" => 5,
+                        "violet" | "purple" => 6,
+                        "gray" | "grey" => 7,
+                        _ => 0,
+                    },
+                    other => return Err(format!("color_tag() expected color name or 0..7, got {other:?}")),
+                };
                 let meta = layer.psd_meta.get_or_insert_with(|| Box::new(PsdLayerMeta::default()));
                 meta.color_tag = tag;
             }
