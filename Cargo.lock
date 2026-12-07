@@ -158,7 +158,7 @@ checksum = "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
 
 [[package]]
 name = "kalque-cli"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "kalque-core",
  "kalque-lang",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "kalque-core"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "ab_glyph",
  "flate2",
@@ -181,14 +181,14 @@ dependencies = [
 
 [[package]]
 name = "kalque-lang"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "kalque-core",
 ]
 
 [[package]]
 name = "kalque-mcp"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "kalque-core",
  "kalque-lang",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "kalque-print"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "kalque-core",
  "kalque-lang",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "kalque-wasm"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "kalque-core",
  "kalque-lang",
