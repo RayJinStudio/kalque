@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>面向 AI Agent 与程序化图形工作流的纯 Rust 无头 2D 图层合成器、程序化笔刷内核与全保真无损 PSD/PSB 引擎</strong>
+  <strong>面向 AI Agent 与程序化图形工作流的纯 Rust 无头 2D 图层合成引擎</strong>
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
   <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
-  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
 </p>
 
 ---
@@ -37,9 +37,9 @@
 **Kalque** 打通了 AI Agent 自动化生成与人类设计师后期精修之间的断层：
 
 - **极致轻量（仅约 2 MB）、纯 Rust 无头运行**：100% 采用安全 Rust 编写，完全无头（Headless）运行——零 C/C++ 系统图形库依赖、无需 GUI / X11 显示服务或 GPU 环境，也无需臃肿的无头浏览器。完整引擎体积**仅约 2 MB**（无论编译为独立原生二进制还是零依赖 `npx` WebAssembly 包），以毫秒级冷启动替代数百 MB 的桌面软件或繁重的 Python/Chromium 方案，轻松嵌入 AI Agent 沙箱、Serverless 函数、CI/CD 与浏览器端。
-- **交付可编辑的分层源文件**：通过声明式管道语言 `Kalque-Pipe`（`.kq`），AI Agent 能够直接构建并导出包含完整图层树、可双击改字的 Adobe `TySh` 文本层、`lfx2` 无损图层样式、`vmsk` 贝塞尔矢量蒙版、`PtFl` 图案填充及无损调整层的 **`.psd` 与 64 位超大幅面 `.psb`（最高支持 `300,000 × 300,000` 像素）** 源文件，方便在 Photoshop、Photopea 或 GIMP 中无缝手工微调。
-- **1:1 对齐 GIMP 的纯 Rust 图形与笔刷内核**：使用纯安全 Rust 模块化复刻 GNOME GIMP 的图层混合空间（线性预乘 RGBA、感知 sRGB 与 CIE 1976 D50 Lab）、程序化与纹理印章画笔、湿画笔拾色涂抹（Smudge）以及泊松无缝修复（Poisson Laplace Heal）。
-- **Agent 原生护栏与 $O(1)$ 写时复制自愈**：底层采用 `64×64` 引用计数写时复制瓦片（`Arc<Tile64>`），支持微秒级事务快照（`checkpoint` / `rollback` / `undo`）与 6 项自动化视觉质检不变量（`OVF`、`WCAG`、`OCC`、`CLIP`、`TEAR`、`SEAM`）。
+- **交付可编辑的分层源文件**：通过声明式管道语言 `Kalque-Pipe`（`.kq`），AI Agent 能够直接构建并导出包含完整图层树的 `.psd` / `.psb` 分层源文件（最高支持 `300,000 × 300,000` 像素），方便在 Photoshop、Photopea 或 GIMP 中无缝手工微调。
+- **1:1 对齐 GIMP 的纯 Rust 实现**：在源码目录结构与核心图形能力（图层混合、画笔绘制、涂抹混色、瑕疵修图与滤镜变换等）上与 GNOME GIMP 保持 1:1 对齐，全部采用纯 Rust 重新实现。
+- **Agent 原生视觉质检与试错护栏**：专为 AI Agent 闭环创作设计——内置 6 项自动化视觉质检（检测画面越界 `OVF`、文字对比度 `WCAG`、主体遮挡 `OCC`、高光过曝 `CLIP`、液化撕裂 `TEAR` 与修图接缝 `SEAM`），配合严格模式违规自动回滚、场景快照撤销（`checkpoint` / `rollback` / `undo`）、视觉标注调试图以及 GBNF 语法约束，让 Agent 能够安全试错、自我修正。
 
 ---
 
@@ -94,11 +94,10 @@
 - **真实湿画笔混色与无缝瑕疵修复**：在线性直通 RGBA 空间实现带拾色缓冲区的湿画笔涂抹（`smudge`），内置 500 次自适应超松弛迭代（SOR）泊松拉普拉斯无缝修复（`heal` / `heal_line`）、仿制图章（`clone`）、减淡/加深（`dodge`/`burn`）与局部卷积模糊/锐化。
 - **抠图、三维透视贴合与印刷预检**：内置带溢色抑制的 YCbCr 色度键绿幕抠图（`chroma_key`）、连续魔棒（`magic_wand` / `wand_cut`）、全局色彩选择与形态学扩边/缩边去白边（`grow`/`shrink`/`border`）、8 自由度单应性四点透视变换（`perspective`）、无折叠逆位移场液化（`warp`），并附带 `kalque-print` 印刷预检工具（审计 CMYK 总墨量 TIC、超色域比例、300 DPI 物理尺寸与出血边缘透明度）。
 
-### 3. 极致轻量无头运行时与 Agent 视觉质检护栏
+### 3. 极致轻量无头运行时与 Agent 原生护栏
 - **约 2 MB 零依赖无头（Headless）体积**：从底层色彩混色到图像/PSD 编解码全部由纯 Rust 实现，不依赖 Cairo、GEGL、ImageMagick 或图形界面环境；单文件原生程序与 `.wasm` 模块体积均仅约 **2 MB**，跨 Linux、macOS、Windows、Node.js、Deno、Bun 与浏览器即开即用。
-- **$O(1)$ 写时复制瓦片内存**：画布底层切分为按需分配的 `64×64` 引用计数瓦片（`Arc<Tile64>`），检查点保存、撤销与异常回滚均为 $O(1)$ 指针级操作。
-- **6 项自动化视觉不变量质检**：每次执行自动审计安全区/画布越界率（`OVF`）、文本可读性对比度（`WCAG`）、主体遮挡率（`OCC`）、高光过曝率（`CLIP`）、液化网格撕裂像素（`TEAR`）与修复接缝均方根误差（`SEAM`）；开启 `strict=true` 时一旦违规将自动回滚自愈。
-- **语法约束解码与极低上下文开销**：提供标准 GBNF 形式化语法文件（[`grammar/kalque_pipe.gbnf`](grammar/kalque_pipe.gbnf)）供 `llama.cpp` / `vLLM` / `XGrammar` 约束采样，并通过 4 个正交 MCP 工具按需渐进式自省算子签名。
+- **6 项自动化视觉质检与违规回滚**：每次执行自动审计安全区/画布越界率（`OVF`）、文本可读性对比度（`WCAG`）、主体遮挡率（`OCC`）、高光过曝率（`CLIP`）、液化网格撕裂（`TEAR`）与修复接缝连续性（`SEAM`）；开启 `strict=true` 时一旦违规即自动回滚画布并返回诊断提示，同时支持随时保存检查点与多步撤销。
+- **可视化调试标注、语法约束与低上下文自省**：支持导出叠加安全区、图层包围盒与画笔轨迹的诊断标注图（`annotate=true`）；提供标准 GBNF 语法文件（[`grammar/kalque_pipe.gbnf`](grammar/kalque_pipe.gbnf)）供 `llama.cpp` / `vLLM` / `XGrammar` 约束解码消除语法错误，并通过 4 个精简 MCP 工具按需查询算子签名以节省上下文开销。
 
 <details>
 <summary><strong>查看与 GNOME GIMP 源码树的 1:1 模块映射关系（<code>crates/kalque-core/src/</code>）</strong></summary>
@@ -217,7 +216,7 @@ kalque eval script.kq --strict --out output.png --out output.psb
 MCP 服务共提供 4 个精简工具：
 - **`eval`**：在持久化画布会话中执行 `Kalque-Pipe` 代码（默认 `strict=true` 违规自动回滚；传入 `out` 可直接导出 `.png`/`.jpg`/`.webp`/`.psd`/`.psb`/`.svg` 并向多模态模型内联返回预览图）。
 - **`inspect`**：只读查询完整算子目录（`topic="all"`）、分主题文档（`paint`、`psd`、`fx`、`adj`、`vmask` 等）、单个算子精确签名（如 `op="smudge"`）或当前场景/图层的质检报告。
-- **`tx`**：$O(1)$ 写时复制场景事务控制（支持 `checkpoint` 保存快照、`rollback` 回滚、`undo` 撤销、`reset` 重置）。
+- **`tx`**：画布会话状态与事务快照管理（支持 `checkpoint` 保存快照、`rollback` 回滚、`undo` 撤销、`reset` 重置），方便 Agent 分阶段安全试错。
 - **`export`**：将当前画布导出为一种或多种目标格式，支持开启 `annotate=true` 叠加安全区、图层包围盒与画笔轨迹标注图层以便视觉调试。
 
 Agent 技能规范文档详见 [`SKILL.md`](SKILL.md) 与 [`llms.txt`](llms.txt)。
@@ -283,4 +282,6 @@ npm test
 
 ## 开源协议（License）
 
-本项目基于 [MIT License](Cargo.toml) 协议开源。
+本项目基于 [GNU General Public License v3.0（或更高版本）](LICENSE)（`GPL-3.0-or-later`）协议开源。
+
+`kalque-core` 中的核心图层合成、画笔涂抹修图与 PSD/PSB 解析导出子系统基于 [GNOME GIMP](https://www.gimp.org/)（`GPL-3.0-or-later`）以纯 Rust 移植与扩展，特此致谢上游开源社区。
