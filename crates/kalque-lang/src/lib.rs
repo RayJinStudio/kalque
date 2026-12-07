@@ -1126,6 +1126,15 @@ fn collect_layers_recursive(val: &Val, prefix: &str, is_helper: bool, out: &mut 
     }
 }
 
+fn expr_has_explicit_named(expr: &Expr) -> bool {
+    match expr {
+        Expr::Pipe { base, ops } => {
+            ops.iter().any(|(op, _)| op == "named") || expr_has_explicit_named(base)
+        }
+        _ => false,
+    }
+}
+
 fn decorate_err(op: &str, msg: String) -> String {
     if let Some(hint) = op_usage_hint(op) {
         format!("{msg}\n  hint: {hint}")
@@ -1293,7 +1302,9 @@ impl<'a> EvalEnv<'a> {
                         self.locals.insert(name.clone(), Val::Num(n));
                     }
                     Val::LayerObj(mut layer) => {
-                        layer.name = name.clone();
+                        if !expr_has_explicit_named(expr) || layer.name.is_empty() {
+                            layer.name = name.clone();
+                        }
                         layer.is_helper = is_helper;
                         self.locals.insert(name.clone(), Val::LayerObj(layer.clone()));
                         self.scene.upsert_layer(*layer);
