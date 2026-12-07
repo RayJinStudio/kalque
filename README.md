@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Pure-Rust Headless 2D Layer Compositor, Procedural Brush Kernel &amp; Full-Fidelity PSD/PSB Engine for AI Agents</strong>
+  <strong>Pure-Rust Headless 2D Layer Compositing Engine for AI Agents &amp; Programmatic Graphics Workflows</strong>
 </p>
 
 <p align="center">
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
   <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
   <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
-  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
+  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
 </p>
 
 ---
@@ -37,9 +37,9 @@ End-to-end generative image models typically output flat, uneditable bitmaps ("d
 **Kalque** bridges autonomous AI agents and professional human-in-the-loop design workflows:
 
 - **Ultra-Lightweight (~2 MB), Pure-Rust & Headless**: Written 100% in safe Rust with zero C/C++ system libraries, zero GUI/X11/GPU display dependencies, and zero headless-browser bloat. The entire engine compiles into an **~2 MB** standalone native binary or zero-dependency `npx` WebAssembly bundle — replacing hundreds of megabytes of desktop software or Chromium/Python stacks with millisecond cold starts in AI agent sandboxes, serverless workers, CI/CD, and browsers.
-- **Live-Editable Source Delivery**: Instead of flat rasters, Kalque compiles declarative `Kalque-Pipe` (`.kq`) scripts into multi-layer **Adobe `.psd`** and **64-bit Large Document `.psb`** (up to `300,000 × 300,000` px) source files — preserving hierarchical layer groups, live-editable `TySh` CJK/Latin text layers, non-destructive `lfx2` layer styles, Bézier vector masks, pattern fills, and adjustment layers ready for manual fine-tuning in Photoshop, Photopea, or GIMP.
-- **1:1 GIMP-Aligned Pure-Rust Kernel**: Mirrors GNOME GIMP's C module hierarchy in safe Rust with linear-light premultiplied RGBA, perceptual sRGB, and CIE 1976 LAB (D50) compositing, procedural & textured brushes, stateful wet smudging, and Poisson Laplace seamless healing.
-- **Agent-Native Guardrails & $O(1)$ Rollback**: Backed by `64×64` Copy-on-Write (`Arc<Tile64>`) tiles for instant transactional snapshots (`checkpoint` / `rollback` / `undo`) and 6 automatic visual quality invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`).
+- **Live-Editable Source Delivery**: Through the declarative `Kalque-Pipe` (`.kq`) pipeline language, AI agents can directly build and export `.psd` / `.psb` source files with a complete editable layer tree (supporting canvases up to `300,000 × 300,000` px), ready for seamless manual fine-tuning in Photoshop, Photopea, or GIMP.
+- **1:1 GIMP-Aligned Pure-Rust Implementation**: Reimplements GNOME GIMP's core architecture and image-processing capabilities (layer blending, brushwork, smudging, retouching, and filters) in pure Rust with a 1:1 source-tree alignment.
+- **Agent-Native Guardrails**: Purpose-built for closed-loop AI agent workflows — featuring 6 automatic visual quality checks (canvas/safe-zone overflow `OVF`, text contrast `WCAG`, subject occlusion `OCC`, highlight clipping `CLIP`, warp tearing `TEAR`, and healing seam continuity `SEAM`), strict auto-rollback on violations, transactional scene snapshots (`checkpoint` / `rollback` / `undo`), visual diagnostic annotations, and GBNF grammar constraints so agents can safely iterate and self-correct.
 
 ---
 
@@ -98,9 +98,8 @@ Kalque authors a complete product poster organized into semantic layer groups (`
 
 ### 3. Lightweight Headless Runtime & Agent-Native Guardrails
 - **~2 MB Zero-Dependency Headless Footprint**: Pure Rust from pixel math to image/PSD codecs — runs completely headless without Cairo, GEGL, ImageMagick, or a display server, shipping as an ~2 MB native executable or single-file `.wasm` module across Linux, macOS, Windows, Node.js, Deno, Bun, and Web.
-- **$O(1)$ Copy-on-Write Tile Memory**: `TileSurface` partitions canvases into reference-counted `64×64` tiles (`Arc<Tile64>`), making snapshots, undo, and strict auto-rollbacks instantaneous regardless of layer count.
-- **6 Automatic Visual Invariants**: Every `eval` audits safe-zone/canvas overflow (`OVF`), text readability contrast (`WCAG`), subject occlusion (`OCC`), highlight clipping (`CLIP`), Liquify mesh fold/tearing (`TEAR`), and healing boundary continuity (`SEAM`). When `strict=true`, violations automatically roll back the scene.
-- **Constrained Decoding & Low-Token Introspection**: Ships a formal GBNF grammar (`grammar/kalque_pipe.gbnf`) for `llama.cpp` / `vLLM` / `XGrammar` and progressive on-demand operator discovery across 4 MCP tools (`eval`, `inspect`, `tx`, `export`).
+- **Automated Visual Auditing & Safe Rollback**: Every `eval` audits safe-zone/canvas overflow (`OVF`), text readability contrast (`WCAG`), subject occlusion (`OCC`), highlight clipping (`CLIP`), Liquify mesh tearing (`TEAR`), and healing boundary continuity (`SEAM`). With `strict=true`, violations automatically roll back the canvas and return actionable diagnostics alongside full `checkpoint` / `rollback` / `undo` session control.
+- **Diagnostic Annotations, Constrained Decoding & Low-Token Introspection**: Optional `annotate=true` overlays safe margins, bounding boxes, and brush spines for visual debugging; ships a formal GBNF grammar ([`grammar/kalque_pipe.gbnf`](grammar/kalque_pipe.gbnf)) for `llama.cpp` / `vLLM` / `XGrammar` syntax-error-free generation and progressive on-demand operator discovery across 4 compact MCP tools.
 
 <details>
 <summary><strong>1:1 GNOME GIMP Source Tree Mapping (<code>crates/kalque-core/src/</code>)</strong></summary>
@@ -219,7 +218,7 @@ Add Kalque to your MCP client configuration to grant AI agents interactive layer
 The MCP server exposes 4 focused tools:
 - **`eval`**: Execute `Kalque-Pipe` code in the persistent session (`strict=true` auto-rolls back on visual lint errors; `out` writes `.png`/`.jpg`/`.webp`/`.psd`/`.psb`/`.svg` and returns inline image previews).
 - **`inspect`**: Query the full operator catalog (`topic="all"`), domain docs (`paint`, `psd`, `fx`, `adj`, `vmask`, etc.), exact single-operator signatures (`op="smudge"`), or JSON scene/layer audit telemetry.
-- **`tx`**: Manage $O(1)$ Copy-on-Write scene snapshots (`checkpoint`, `rollback`, `undo`, `reset`).
+- **`tx`**: Manage transactional canvas snapshots (`checkpoint`, `rollback`, `undo`, `reset`) for safe multi-step agent iteration.
 - **`export`**: Export the current canvas session to one or more file formats with optional safe-zone/bounding-box diagnostic annotations (`annotate=true`).
 
 For agent prompt integration, see [`SKILL.md`](SKILL.md) and [`llms.txt`](llms.txt).
@@ -285,4 +284,6 @@ npm test
 
 ## License
 
-Released under the [MIT License](Cargo.toml).
+Released under the [GNU General Public License v3.0 (or later)](LICENSE) (`GPL-3.0-or-later`).
+
+Core compositing, painting, and PSD/PSB subsystems in `kalque-core` are ported in pure Rust from [GNOME GIMP](https://www.gimp.org/) (`GPL-3.0-or-later`).
