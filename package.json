@@ -29,9 +29,17 @@
     "README.zh-CN.md"
   ],
   "scripts": {
-    "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p kalque-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/kalque_wasm.wasm wasm/kalque.wasm",
+    "build:wasm": "RUSTFLAGS=\"--remap-path-prefix=$HOME=/home\" cargo build --locked --profile wasm-release --target wasm32-unknown-unknown -p kalque-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/kalque_wasm.wasm wasm/kalque.wasm && (command -v wasm-opt >/dev/null 2>&1 && wasm-opt -Oz --enable-bulk-memory --enable-sign-ext --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue wasm/kalque.wasm -o wasm/kalque.wasm || true)",
     "test": "node tests/npm_smoke.mjs",
     "bench": "python3 bench/run_benchmark.py"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RayJinStudio/kalque.git"
+  },
+  "homepage": "https://github.com/RayJinStudio/kalque#readme",
+  "bugs": {
+    "url": "https://github.com/RayJinStudio/kalque/issues"
   },
   "keywords": [
     "gimp",

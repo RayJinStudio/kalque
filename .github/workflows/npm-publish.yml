@@ -1,0 +1,33 @@
+name: Publish npm package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Binaryen (wasm-opt) & CJK fonts
+        run: sudo apt-get update && sudo apt-get install -y binaryen fonts-noto-cjk
+      - name: Build and optimize wasm/kalque.wasm from source
+        run: npm run build:wasm && ls -lh wasm/kalque.wasm
+      - name: Run WASM SDK & MCP stdio smoke tests
+        run: npm test
+      - name: Publish package to npm
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

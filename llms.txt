@@ -1,7 +1,91 @@
-# Kalque — Headless 2D Compositor & Brush/Smudge Engine for AI Agents
+# Kalque
 
-> Pure-Rust headless 2D layer compositing, non-destructive color grading, CJK/Latin typography, wet/dry smudge, Laplace seamless spot healing, and 4-tool MCP server.
+> A ~2 MB pure-Rust headless 2D layer compositor, procedural/wet brush & Poisson Laplace healing kernel, and bidirectional Adobe `.psd` / 64-bit Large Document `.psb` (up to `300,000 × 300,000` px) engine built for AI agents — Unix CLI, zero-dependency WebAssembly SDK, and minimal-schema 4-tool MCP server. Single static binary, 1:1 GNOME GIMP source structure & color math parity, zero GPU/GUI required, O(1) Copy-on-Write `64×64` tile snapshots, and 6 automatic visual invariants.
 
-- [Agent Skill Reference](SKILL.md)
-- [GBNF Constrained Grammar](grammar/kalque_pipe.gbnf)
-- [Showcase Script](examples/hero_poster.kq)
+## Repository Map
+
+- [SKILL.md](SKILL.md): Ready-to-use Agent Skill (`name: kalque`) with token-efficient workflow, full `Kalque-Pipe` syntax cheat sheet, verified recipes, and troubleshooting
+- [README.md](README.md): Overview, showcase demos, 1:1 GNOME GIMP source tree mapping, npm/CLI/MCP/WASM SDK quickstart, and format compatibility matrix
+- [README.zh-CN.md](README.zh-CN.md): Full Simplified Chinese documentation, architecture overview, and usage guide
+- [grammar/kalque_pipe.gbnf](grammar/kalque_pipe.gbnf): Formal GBNF grammar for zero-syntax-error constrained decoding (`llama.cpp`, `vLLM`, `XGrammar`)
+- [crates/kalque-core](crates/kalque-core): Pure-Rust 1:1 GIMP-structured graphics kernel (`app/core/`, `app/operations/`, `app/paint/`, `app/text/`, `plug_ins/`) — `64×64` CoW `TileSurface`, `RGB_LINEAR` / `RGB_PERCEPTUAL` / `CIE LAB` blend spaces, procedural & `.gbr`/SVG/PNG/WebP textured brushes, straight-linear pickup-buffer `smudge`, 500-iter SOR Poisson Laplace `heal`, YCbCr `chroma_key`, 8-DOF `perspective` & fold-free Liquify `warp`, SFNT FontFactory & live `TySh` text shaping, 2D EDT `lfx2` layer styles, 6 visual invariants, and full Section 1–5 `.psd` / 64-bit `.psb` + PNG/WebP/JPEG/SVG/GBR codecs
+- [crates/kalque-lang](crates/kalque-lang): `Kalque-Pipe` (`.kq`) declarative 2D graphics language parser, transactional evaluator, `def` macros, `[... for i in range(n)]` comprehensions, and progressive 105-operator spec catalog
+- [crates/kalque-cli](crates/kalque-cli): `kalque` headless CLI (`eval`, `lint`, `spec`, `fonts`)
+- [crates/kalque-mcp](crates/kalque-mcp): `kalque-mcp` zero-tokio synchronous stdio JSON-RPC 2.0 MCP server (4 tools, inline base64 PNG/JPEG/WebP previews)
+- [crates/kalque-print](crates/kalque-print): `kalque-print` print preflight & DFM auditor (300-DPI physical dimensions, bleed edge opacity, CMYK Total Ink Coverage `<= 320%`, and Fogra39/SWOP out-of-gamut detection)
+- [crates/kalque-wasm](crates/kalque-wasm): Zero-dependency `wasm32-unknown-unknown` C-ABI core (`wasm/kalque.wasm`, powers `kalque` on npm)
+- [lib/index.mjs](lib/index.mjs) & [lib/index.d.ts](lib/index.d.ts): Zero-dependency JavaScript/TypeScript WebAssembly SDK with ~10 ms host SFNT font header scanner (`KALQUE_FONT_PATH` + platform font directories) and automatic on-demand asset/font VFS staging
+- [bin/kalque.mjs](bin/kalque.mjs) & [bin/kalque-mcp.mjs](bin/kalque-mcp.mjs): Cross-platform `npx kalque` CLI and `npx kalque-mcp` (`npx -y kalque mcp`) stdio MCP server entry points
+- [examples/](examples/): End-to-end `.kq` showcase scripts covering wet brushwork, Laplace healing, relational CJK typography, perspective mockups, chroma-key matting, `lfx2` layer styles, adjustment layers, `vmsk` Bézier masks, and `.psd`/`.psb` round-trips
+- [tests/npm_smoke.mjs](tests/npm_smoke.mjs): End-to-end WASM SDK, CJK FontFactory matching, `.psd`/`.psb` pattern/style/vector-mask round-trip, and live stdio MCP test suite
+
+## Quick Commands
+
+```bash
+# Zero-install WASM CLI via npx (Node.js >= 18)
+npx -y kalque spec
+npx -y kalque spec --topic all
+npx -y kalque spec --gbnf
+npx -y kalque fonts cjk
+npx -y kalque eval --strict --out poster.png --out poster.psd examples/hero_poster.kq
+npx -y kalque lint --json examples/hero_poster.kq
+
+# Build stripped static-release native binaries (~2 MB: kalque, kalque-mcp, kalque-print)
+cargo build --profile static-release --workspace
+
+# Evaluate a Kalque-Pipe script natively and audit press-ready CMYK / 300-DPI / bleed invariants
+./target/static-release/kalque eval --strict --out poster.png --out poster.psb examples/v08_complete_psd_engine.kq
+./target/static-release/kalque-print examples/hero_poster.kq
+
+# Run stdio MCP server (4 tools: eval, inspect, tx, export)
+./target/static-release/kalque-mcp
+```
+
+## Kalque-Pipe Language Reference (Top-left origin `(0,0)`; pixel units; linear-light premultiplied RGBA)
+
+- Document, Patterns & PSD Import:
+  - `canvas(w, h, bg="#0b1020", safe=48, ppi=300)` — initialize canvas size (up to `300,000 × 300,000` px for 64-bit `.psb`; auto-promotes above `30,000` px), background `#hex`, safe-zone margin, and print resolution (`1005` PPI).
+  - `global_light(angle=120, alt=30, visible=true)` — shared lighting vector for `fx_shadow`, `fx_inner_shadow`, and `fx_bevel` (`global=true`).
+  - `guide(pos, vertical=true)` — add PSD ruler guide (`1032`).
+  - `define_pattern("name", tile_layer_or_path, w=, h=, id=)` — register a reusable `Patt` tile in the document pattern library.
+  - `import_psd("file.psd|psb", resize_canvas=true, include_hidden=true, extra_channels=false)` — load full layer hierarchy (`lsct` groups, `TySh` text, `lfx2` styles, 9 adjustment layer types, `vmsk` vector masks, `PtFl`/`Patt` patterns, `SoLd` smart objects, `SoCo`/`GdFl` fills).
+  - `del("layer_name")` — delete a named layer from the scene.
+- Assignment, Persistence, Macros & Comprehensions:
+  - `name = expr | op | op` (multi-line `|` supported; named layers, scalar/brush/path variables, `def` macros, and `define_pattern` entries persist across MCP `eval` calls; reassigning `name` updates the layer in place).
+  - `_tmp = ...` creates a non-rendered local helper (e.g., reusable `brush(...)`, alpha mask `_m`, or pattern tile) excluded from canvas compositing, visual lints, and `.psd`/`.psb` exports.
+  - `def f(p1, p2=default) = expr` — reusable parametric macro; `[expr for i in range(n)]` with 1/2/3-arg `range`; math & strings `+ - * / sin cos sqrt abs str` (`"card_" + str(i)`).
+- Layer Sources, Shapes, Typography & Brush/Path Builders:
+  - `open("path.png|jpg|webp|svg|psd|psb|gbr", w=, h=, layer=, channel=)` | `layer(w, h, fill="#00000000")`
+  - `pattern_fill("pat", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)` — non-destructive `PtFl` Pattern Fill layer
+  - `group([l1, l2, ...], isolated=false)` — Pass-Through (`pass`, `isolated=false`) or Isolated (`norm`, `isolated=true`) PSD folder (`lsct`); children passed to `group` move inside the folder
+  - `rect(w, h, radius=0, fill="#ffffff", stroke=, sw=0)` | `ellipse(rx, ry=rx, fill="#ffffff")` (8× analytic SDF anti-aliased)
+  - `gradient("linear"|"radial", w=, h=, from=(0,0), to=(w,h), stops=[(0,"#000"),(1,"#fff")])`
+  - `text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right", italic=false)` — TrueType/OpenType CJK & Latin shaping with semantic aliases (`"cjk"`/`"cjk-sans"`, `"cjk-serif"`, `"cjk-kai"`, `"sans"`, `"serif"`, `"mono"`), English/localized family names (`"Microsoft YaHei"`, `"微软雅黑"`, `"KaiTi"`), or `.ttf`/`.otf`/`.ttc` paths; exports live editable Adobe `TySh` `EngineData`
+  - `badge_pill("str", bg="#1e293b", fg="#f8fafc", stroke=, size=16, pad=(14,6))`
+  - `anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"top_safe"|"bottom_safe")`
+  - `brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)` | `brush_tex("tip.png|svg|webp|gbr", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, opacity=1.0, jitter=0.0, seed=1)`
+  - `line((x0,y0), (x1,y1))` | `spline([(x0,y0), ...], segs=16)` | `bezier(p0, c1, c2, p3, segs=24)` | `arc((cx,cy), r, start_deg, end_deg, segs=32)` | `along_alpha(side="all"|"top_left"|"top"|"bottom"|"left"|"right", offset=0.0)`
+- Non-Destructive PSD Adjustment Layers & Bézier Vector Subpaths:
+  - Adjustments (scope globally, inside `isolated=true` groups, or via `| clip_to(base)`, `| mask(m)`, `| vmask(...)`): `adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=, g=, b=)`, `adj_curves(pts=[(0,0),(255,255)], r=, g=, b=)`, `adj_hsl(h=0, s=0, l=0, colorize=false, reds=, yellows=, greens=, cyans=, blues=, magentas=)`, `adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)`, `adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=)`, `adj_exposure(exp=0.0, offset=0.0, gamma=1.0)`, `adj_photo_filter(color="#ec8a00", density=0.25, preserve_lum=true)`, `adj_black_white(...)`, `adj_invert()`
+  - Vector mask subpaths (`op="combine"|"subtract"|"intersect"|"exclude"`): `vmask_ellipse(cx, cy, rx, ry=rx, op=)`, `vmask_rect(x, y, w, h, radius=0, op=)`, `vmask_bezier([((in_x,in_y),(ax,ay),(out_x,out_y)), ...], closed=true, op=)`
+- Pipeline Ops (`layer | op(...)`, 64 operators):
+  - Relational Layout & Spatial Transforms: `place(x, y)` / `place(at=anchor("..."), dx=0, dy=0)`, `move(dx, dy)` / `translate(dx, dy)`, `below(ref, gap=16, align="left"|"center"|"right")`, `above(ref, gap=16, align=)`, `beside(ref, gap=16, align="top"|"center"|"bottom")`, `inside(ref, pad=20, align="center"|"top_left")`, `fit(w, h, mode="cover"|"contain")`, `resize(w=, h=, filter="lanczos"|"bilinear")`, `crop(x, y, w, h)`, `flip("x"|"y")`, `rot(deg)` / `rotate(deg)`, `perspective([tl, tr, br, bl])` (8-DOF homography), `warp(path, r=36, strength=0.5, mode="push"|"bloat"|"pinch"|"swirl")`
+  - Compositing & PSD Flags: `named("id")`, `opacity(0..1)`, `fill_opacity(0..1)` (PSD `iOpa`: fades interior fill while keeping `fx_*` styles at full strength), `blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"hard_light"|"dodge"|"burn"|"lch_color"|"lch_lightness"|...)`, `clip_to(base_layer)` (non-destructive clipping mask), `clip_group(true|false)` (`clbl`), `knockout("none"|"shallow"|"deep")` (`knko`), `color_tag("none"|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray")` (`lclr`)
+  - Selection, Matting & Masks: `chroma_key(color="#00ff00", tol=0.20, soft=0.08, despill=0.80)`, `wand_cut((x,y), tol=0.12, feather=0.0)`, `magic_wand((x,y), tol=0.12, aa=true)`, `select_color("#hex", tol=0.15, aa=true)`, `color_cut("#hex", tol=0.15, feather=0.0)`, `grow(px)`, `shrink(px)`, `border(px, color=)`, `mask(mask_layer, invert=false, feather=0.0)`, `vmask(subpath_or_list, invert=false, even_odd=false)` (saved as 26-byte 8.24 fixed-point PSD `vmsk` records)
+  - Non-Destructive PSD Layer Styles (`lfx2`, stackable `*Multi` for shadow/inner_shadow/stroke/color_overlay/grad_overlay/pattern_overlay): `fx_shadow(blur=16, dist=10, angle=120, spread=0, color="#000000aa", blend="multiply", global=true)`, `fx_inner_shadow(...)`, `fx_outer_glow(blur=16, spread=0.15, color=, blend="screen")`, `fx_inner_glow(blur=12, choke=0, color=, center=false, blend="screen")`, `fx_stroke(size=3, color=, pos="outside"|"inside"|"center", stops=, pattern=, pat_scale=100)`, `fx_color_overlay(color=, opacity=0.6, blend="normal")`, `fx_grad_overlay(stops=[(0,"#hex"),...], angle=90, kind="linear"|"radial"|"angle"|"reflected"|"diamond", opacity=1.0)`, `fx_pattern_overlay("pat", opacity=1.0, blend="normal", scale=100, angle=0, phase=(0,0))`, `fx_bevel(size=6, depth=120, soften=1, style="inner"|"outer"|"emboss"|"pillow", angle=120, altitude=30)`, `fx_satin(blur=14, dist=11, angle=19, color=, opacity=0.5, invert=true)`, `bake_styles()`
+  - Pixel Grading, Filters & GIMP Paint Kernel: `levels(black, gamma, white)`, `curves([(0,0),(255,255)])`, `color_balance(shadows=, midtones=, highlights=)`, `hsl(h, s, l)`, `temp(-100..100)`, `vignette(strength=0.4, radius=0.7)`, `grain(amount=0.02, seed=1)`, `blur(r)`, `sharpen(amount=1.0, radius=1.0)`, `shadow(blur=24, dx=0, dy=12, color=)`, `stroke_out(w, color=)`, `stroke(path, brush=, color=, blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"mandala:8")`, `smudge(path, brush=, rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none")`, `heal(at=(x,y), from=(sx,sy), r=16)`, `heal_line(path, offset=(dx,dy), r=12)`, `clone(path, offset=(dx,dy), brush=, aligned=true)`, `dodge(path, r=20, exposure=0.5, range="midtones"|"shadows"|"highlights")`, `burn(path, r=20, exposure=0.5, range=)`, `convolve(path, mode="blur"|"sharpen", r=12, rate=0.5)`, `erase(path, r=16, hard=0.5, opacity=1.0)`
+- Automatic Visual Quality Invariants (audited on every `eval` / `lint`):
+  - `OVF` — canvas overflow % (`strict=true` auto-rolls back when `OVF > 2.0%`); `WCAG` — worst-case 20th/80th-percentile text contrast ratio & `AAA`/`AA`/`FAIL` grade; `OCC` — text occlusion over non-background raster subjects (`> 15%` warns); `CLIP` — highlight clipping (`> 5%` warns); `TEAR` — smudge/warp alpha tearing (`> 16 px` warns); `SEAM` — Poisson heal boundary RMS (`> 0.18` warns).
+
+## Supported Runtimes & Deployment Targets
+
+- **Node.js, Deno & Bun (`npx` & Zero-Dependency ESM WASM SDK):** Run `npx -y kalque` / `npx -y kalque mcp` or embed `import { loadKalque } from "kalque"` (`Node >= 18`). Automatically indexes system SFNT font headers in ~10 ms and stages referenced image/PSD/font files into the WASM VFS on demand.
+- **Browsers & Web Workers:** Pass `Uint8Array` WASM bytes (`kalque/wasm`) to `loadKalque(wasmBytes)` and stage fonts/images in memory via `kalque.putAsset(name, bytes)` with zero server round-trips.
+- **Cloud, Serverless, CI & Air-Gapped Containers:** Standalone ~2 MB static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` Linux binaries (plus native macOS `aarch64`/`x86_64` and Windows `x86_64` releases) run completely headless with zero GPU, X11/Wayland, Cairo, GEGL, or ImageMagick dependencies.
+
+## MCP Tools (`kalque-mcp`, 4 tools, Native = WASM parity)
+
+1. `eval({ code, strict?, annotate?, quality?, out? })` — Run transactional `Kalque-Pipe` code (`strict: true` by default auto-rolls back syntax/runtime errors and `OVF > 2%` violations; layers, macros, patterns, and non-layer variables persist across calls); returns compact ~95-token visual telemetry (`OVF`, `CLIP`, `TEAR`, `SEAM`, per-layer `[x,y w×h]`, `WCAG`, `OCC`, `FILL`, `FX`) and optionally exports `out: ["preview.png", "design.psd"]` with inline base64 image previews for `.png`/`.jpg`/`.webp`.
+2. `inspect({ topic?, filter?, op?, layer?, lint? })` — Read-only introspection without mutating state: query the full 105-operator catalog (`topic: "all"`), domain docs (`fonts|blend|color|adj|vmask|select|warp|text|mask|group|paint|psd|io|fx`), system fonts (`topic: "fonts", filter: "cjk|serif"`), exact single-operator signature (`op: "fx_stroke"`), or JSON scene/layer audit report (`layer: "hero_title"`).
+3. `tx({ action: "checkpoint"|"rollback"|"undo"|"reset", tag? })` — Instant O(1) Copy-on-Write (`Arc<Tile64>`) snapshot state control across canvas layers and macros.
+4. `export({ paths, quality?, annotate? })` — Batch-export the current canvas session to `.png`, `.webp`, `.jpg`/`.jpeg`, layered Adobe `.psd`, 64-bit Large Document `.psb`, `.svg` layout blueprint, or GIMP `.gbr` brush (`annotate: true` overlays safe-zone margins, layer bounding boxes, and diagnostic guides).

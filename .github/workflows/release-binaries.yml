@@ -1,0 +1,169 @@
+name: Release Static & Native Binaries
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: release-binaries-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build-static-linux:
+    name: Static Linux (${{ matrix.arch }}-musl)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            arch: x86_64
+            extra_rustflags: ""
+          - target: aarch64-unknown-linux-musl
+            arch: aarch64
+            extra_rustflags: "-C linker=rust-lld -C linker-flavor=ld.lld -C link-self-contained=yes"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install musl tools & CJK fonts
+        run: sudo apt-get update && sudo apt-get install -y musl-tools fonts-noto-cjk
+
+      - name: Build static kalque, kalque-mcp & kalque-print (${{ matrix.target }})
+        env:
+          RUSTFLAGS: "--remap-path-prefix=/home/runner=/home -C target-feature=+crt-static ${{ matrix.extra_rustflags }}"
+        run: |
+          cargo build --locked --profile static-release --target ${{ matrix.target }} -p kalque-cli -p kalque-mcp -p kalque-print
+          out="target/${{ matrix.target }}/static-release"
+          ls -lh "$out/kalque" "$out/kalque-mcp" "$out/kalque-print"
+          file "$out/kalque" "$out/kalque-mcp" "$out/kalque-print"
+
+          tar -czf "kalque-linux-${{ matrix.arch }}-musl.tar.gz" -C "$out" kalque kalque-mcp kalque-print
+          sha256sum "kalque-linux-${{ matrix.arch }}-musl.tar.gz" > "kalque-linux-${{ matrix.arch }}-musl.tar.gz.sha256"
+
+      - name: Smoke test x86_64 static binaries
+        if: matrix.arch == 'x86_64'
+        run: |
+          out="target/${{ matrix.target }}/static-release"
+          ldd "$out/kalque" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          ldd "$out/kalque-mcp" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          ldd "$out/kalque-print" 2>&1 | grep -qiE "not a dynamic executable|statically linked"
+          printf 'canvas(320, 180, bg="#0b1020", safe=16)\ncard = rect(200, 96, radius=16, fill="#38bdf8") | place(at=anchor("center")) | fx_shadow(blur=12, dist=6)\n' \
+            | "$out/kalque" eval --strict --out /tmp/ci_card.png --out /tmp/ci_card.psd
+          test -s /tmp/ci_card.png && test -s /tmp/ci_card.psd
+          "$out/kalque-print" examples/hero_poster.kq
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kalque-static-linux-${{ matrix.arch }}
+          path: |
+            kalque-linux-${{ matrix.arch }}-musl.tar.gz
+            kalque-linux-${{ matrix.arch }}-musl.tar.gz.sha256
+
+      - name: Attach static Linux binaries to GitHub Release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            kalque-linux-${{ matrix.arch }}-musl.tar.gz
+            kalque-linux-${{ matrix.arch }}-musl.tar.gz.sha256
+
+  build-native:
+    name: Native (${{ matrix.os_label }}-${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            os_label: macos
+            arch: aarch64
+            archive_ext: tar.gz
+            can_run: true
+            rustflags: ""
+          - runner: macos-latest
+            target: x86_64-apple-darwin
+            os_label: macos
+            arch: x86_64
+            archive_ext: tar.gz
+            can_run: false
+            rustflags: ""
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os_label: windows
+            arch: x86_64
+            archive_ext: zip
+            can_run: true
+            rustflags: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build & package macOS binaries (${{ matrix.target }})
+        if: runner.os == 'macOS'
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --locked --profile static-release --target ${{ matrix.target }} -p kalque-cli -p kalque-mcp -p kalque-print
+          out="target/${{ matrix.target }}/static-release"
+          ls -lh "$out/kalque" "$out/kalque-mcp" "$out/kalque-print"
+          if [ "${{ matrix.can_run }}" = "true" ]; then
+            "$out/kalque" --version
+            printf 'canvas(320, 180, bg="#0b1020", safe=16)\ncard = rect(200, 96, radius=16, fill="#38bdf8") | place(at=anchor("center"))\n' \
+              | "$out/kalque" eval --strict --out /tmp/ci_macos.png --out /tmp/ci_macos.psd
+          fi
+          archive="kalque-${{ matrix.os_label }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "$archive" -C "$out" kalque kalque-mcp kalque-print
+          shasum -a 256 "$archive" > "${archive}.sha256"
+
+      - name: Build & package Windows binaries (${{ matrix.target }})
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --locked --profile static-release --target ${{ matrix.target }} -p kalque-cli -p kalque-mcp -p kalque-print
+          $out = "target/${{ matrix.target }}/static-release"
+          Get-Item "$out/kalque.exe", "$out/kalque-mcp.exe", "$out/kalque-print.exe" | Select-Object Name, Length
+          & "$out/kalque.exe" --version
+          'canvas(320, 180, bg="#0b1020", safe=16); card = rect(200, 96, radius=16, fill="#38bdf8") | place(at=anchor("center"))' | & "$out/kalque.exe" eval --strict --out "$env:RUNNER_TEMP/ci_win.png" --out "$env:RUNNER_TEMP/ci_win.psd"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $archive = "kalque-${{ matrix.os_label }}-${{ matrix.arch }}.zip"
+          Compress-Archive -Path "$out/kalque.exe", "$out/kalque-mcp.exe", "$out/kalque-print.exe" -DestinationPath $archive -Force
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          "$hash  $archive" | Out-File -Encoding ascii -NoNewline "${archive}.sha256"
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kalque-${{ matrix.os_label }}-${{ matrix.arch }}
+          path: |
+            kalque-${{ matrix.os_label }}-${{ matrix.arch }}.${{ matrix.archive_ext }}
+            kalque-${{ matrix.os_label }}-${{ matrix.arch }}.${{ matrix.archive_ext }}.sha256
+
+      - name: Attach native binaries to GitHub Release
+        if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            kalque-${{ matrix.os_label }}-${{ matrix.arch }}.${{ matrix.archive_ext }}
+            kalque-${{ matrix.os_label }}-${{ matrix.arch }}.${{ matrix.archive_ext }}.sha256

@@ -47,10 +47,10 @@ End-to-end generative image models typically output flat, uneditable bitmaps ("d
 
 ### Demo 1: 1:1 Oil-Painting Brushstroke Recreation
 
-> **Prompt:** `使用Kalque mcp用画笔1:1复刻这张图,油画风格`
-> *(Use Kalque MCP to recreate this image 1:1 with paintbrushes in an oil-painting style.)*
+> **Prompt:** `使用Kalque用画笔等工具绘制这个图片。不使用其他语言等工具，模仿人类绘画流程进行绘制，尽可能一比一还原，可以自定义一些笔刷。`
+> *(Use Kalque to paint this image with brushes and other tools. Do not use other languages or tools, mimic the human painting process, and reproduce it as faithfully as possible, with some custom brushes.)*
 
-Connected via the Kalque MCP server, an AI agent inspects the reference illustration and paints it stroke-by-stroke onto the canvas — layering base washes, impasto texture strokes, contour linework, and wet pickup-buffer smudging to achieve a rich oil-painted surface while faithfully preserving character proportions and typography.
+Connected via the Kalque MCP server, an AI agent inspects the reference illustration's composition, color blocks, and linework, then invokes brush operators to reproduce it stroke by stroke on the canvas — from base color laying, textured brushstrokes, and facial contouring to wet brush edge transitions — faithfully recreating the original expression with delicate oil painting aesthetics.
 
 | Reference Image (`doc/chiikawa_orign.jpg`) | Kalque Brush Recreation (`doc/chiikawa_draw.png`) |
 | :---: | :---: |
