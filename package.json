@@ -25,7 +25,8 @@
     "grammar/kalque_pipe.gbnf",
     "SKILL.md",
     "llms.txt",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md"
   ],
   "scripts": {
     "build:wasm": "cargo build --profile wasm-release --target wasm32-unknown-unknown -p kalque-wasm && mkdir -p wasm && cp target/wasm32-unknown-unknown/wasm-release/kalque_wasm.wasm wasm/kalque.wasm",
@@ -51,5 +52,7 @@
   "engines": {
     "node": ">=18.0.0"
   },
-  "dependencies": {}
+  "dependencies": {
+    "kalque": "file:kalque-0.9.0.tgz"
+  }
 }

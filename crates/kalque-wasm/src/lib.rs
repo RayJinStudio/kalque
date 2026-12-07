@@ -1,10 +1,11 @@
-//! `kalque-wasm` v0.4: Zero-dependency `wasm32-unknown-unknown` C-ABI for Node.js (`npx`), Deno, Bun & Browsers.
+//! `kalque-wasm`: Zero-dependency `wasm32-unknown-unknown` C-ABI for Node.js (`npx`), Deno, Bun & Browsers.
 
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
-use kalque_core::vfs::{vfs_clear_assets, vfs_put_asset, vfs_set_default_font};
+use kalque_core::text::{resolve_font_query, GimpFont};
+use kalque_core::vfs::{vfs_clear_assets, vfs_put_asset, vfs_set_default_font, vfs_set_font_catalog};
 use kalque_core::{audit_scene, encode_scene_by_ext};
 use kalque_lang::{eval_session, spec_topic, EvalSession, SPEC_PIPE, SPEC_PIPE_GBNF};
 
@@ -162,6 +163,65 @@ pub unsafe extern "C" fn kalque_font_put(data_ptr: *const u8, data_len: usize, i
     if !bytes.is_empty() {
         vfs_set_default_font(bytes, index);
     }
+}
+
+/// Inject the host's scanned `Vec<GimpFont>` metadata catalog (JSON) into WASM (`GimpFontFactory`).
+///
+/// # Safety
+/// `json_ptr` must be valid for `json_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn kalque_font_catalog_put(json_ptr: *const u8, json_len: usize) -> u32 {
+    // SAFETY: Validated UTF-8 read from WASM linear memory.
+    let raw = match unsafe { slice_to_utf8(json_ptr, json_len) } {
+        Ok(s) => s,
+        Err(e) => return HUB.with(|h| h.borrow_mut().set_err(e)),
+    };
+    match serde_json::from_str::<Vec<GimpFont>>(&raw) {
+        Ok(fonts) => {
+            let count = fonts.len();
+            vfs_set_font_catalog(fonts);
+            HUB.with(|h| h.borrow_mut().set_ok(format!("{count}").into_bytes()))
+        }
+        Err(e) => HUB.with(|h| h.borrow_mut().set_err(format!("invalid font catalog json: {e}"))),
+    }
+}
+
+/// Resolve a font query against the WASM `GimpFontFactory` catalog and return JSON `{"file_path","index","matched"}`.
+///
+/// # Safety
+/// `query_ptr` must be valid for `query_len` bytes when `query_len > 0`.
+#[no_mangle]
+pub unsafe extern "C" fn kalque_font_resolve(
+    query_ptr: *const u8,
+    query_len: usize,
+    weight: u32,
+    italic: u32,
+    needs_cjk: u32,
+) -> u32 {
+    // SAFETY: Validated UTF-8 read from WASM linear memory.
+    let query = match unsafe { slice_to_utf8(query_ptr, query_len) } {
+        Ok(s) => s,
+        Err(e) => return HUB.with(|h| h.borrow_mut().set_err(e)),
+    };
+    HUB.with(|h| {
+        let mut hub = h.borrow_mut();
+        if let Some(choice) = resolve_font_query(
+            &query,
+            (weight.clamp(100, 950)) as u16,
+            italic != 0,
+            needs_cjk != 0,
+        ) {
+            let payload = json!({
+                "file_path": choice.font.file_path,
+                "index": choice.font.index,
+                "family": choice.font.family,
+                "matched": choice.matched_requested,
+            });
+            hub.set_ok(payload.to_string().into_bytes())
+        } else {
+            hub.set_ok(b"null".to_vec())
+        }
+    })
 }
 
 /// Retrieve `SPEC_PIPE` (`mode=0`), `SPEC_PIPE_GBNF` (`mode=1`), or `spec_topic` (`mode=2`).

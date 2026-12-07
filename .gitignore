@@ -1,5 +1,7 @@
-/target
+target/
+wasm/
+ref/
 **/*.rs.bk
 .DS_Store
 *.swp
-wasm/
+*.tgz

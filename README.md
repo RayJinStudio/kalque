@@ -1,65 +1,288 @@
-# Kalque v0.9.0 — Pure-Rust 1:1 GIMP-Structured 2D Compositor, 64-Bit PSB Exporter, Pattern Engine & Non-Destructive PSD Layer Suite
+# Kalque
 
-Kalque rewrites headless GIMP's 2D layer compositing, multi-channel Adobe `.psd` (`version = 1`) & **64-bit Large Document `.psb` (`version = 2`, up to `300,000 × 300,000` px)** import/export, **`Patt` / `Pat2` / `Pat3` VirtualMemoryArrayList patterns & `PtFl` Pattern Fill layers**, Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`), Bezier Vector Masks (`vmsk`/`vsms` + `vscg`/`vstk`), Type Tool (`TySh`/`Txt2`), Smart Objects (`SoLd`/`lnk2`), and Layer Styles (`lrFX` + `lfx2`) in pure Rust—organized **1:1 following GNOME GIMP's C source tree** (`app/core/`, `app/operations/layer_modes/`, `app/operations/`, `app/paint/`, `app/text/`, `plug_ins/common/`, `plug_ins/file_psd/`), paired with `Kalque-Pipe` v0.9, `64×64` CoW tiles, 6 automatic visual invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`), a ~2.8 MB native binary, and a **~1.8 MB zero-dependency `npx` WASM distribution**.
+<p align="center">
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-## 1:1 GNOME GIMP Source Tree Mapping (`crates/kalque-core/src/`)
+<p align="center">
+  <strong>Pure-Rust Headless 2D Layer Compositor, Procedural Brush Kernel &amp; Full-Fidelity PSD/PSB Engine for AI Agents</strong>
+</p>
 
-To make `kalque-core` immediately familiar to GNOME GIMP contributors, every subsystem is decomposed into small, single-responsibility modules (~60–920 lines) mirroring GIMP's exact directory and filename layout:
+<p align="center">
+  <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
+  <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
+  <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
+  <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
+  <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
+  <img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT License" />
+</p>
 
-| GIMP C Path (`repos/gimp/`) | `kalque-core/src/` Module | Responsibility |
+---
+
+## Etymology: Why "Kalque"?
+
+The name **Kalque** derives from ***Calque*** — the official French term for **"Layer"** in French-localized editions of Adobe Photoshop and GIMP. Across visual arts and linguistics, *calque* carries a dual meaning:
+
+1. **Translucent Tracing & Overlay**: Tracing paper used by artists to layer, refine, and paint over reference structures without destroying what lies beneath.
+2. **1:1 Structural Replication**: A loan translation that reproduces the exact internal structure of a source system part-for-part.
+
+Replacing the initial *C* with ***K*** stands for **Kernel** — signifying a pure-Rust graphics compositing and painting **kernel** engineered as a 1:1 structural counterpart to GNOME GIMP's core architecture, built natively for AI agents and programmatic workflows.
+
+---
+
+## Overview
+
+End-to-end generative image models typically output flat, uneditable bitmaps ("dead pixels") where typos, layout collisions, or subtle styling tweaks require regenerating the entire image. Conversely, ad-hoc scripting with general-purpose image libraries lacks physically grounded blend spaces, wet brush dynamics, and non-destructive Adobe `.psd` / `.psb` authoring.
+
+**Kalque** bridges autonomous AI agents and professional human-in-the-loop design workflows:
+
+- **Ultra-Lightweight (~2 MB), Pure-Rust & Headless**: Written 100% in safe Rust with zero C/C++ system libraries, zero GUI/X11/GPU display dependencies, and zero headless-browser bloat. The entire engine compiles into an **~2 MB** standalone native binary or zero-dependency `npx` WebAssembly bundle — replacing hundreds of megabytes of desktop software or Chromium/Python stacks with millisecond cold starts in AI agent sandboxes, serverless workers, CI/CD, and browsers.
+- **Live-Editable Source Delivery**: Instead of flat rasters, Kalque compiles declarative `Kalque-Pipe` (`.kq`) scripts into multi-layer **Adobe `.psd`** and **64-bit Large Document `.psb`** (up to `300,000 × 300,000` px) source files — preserving hierarchical layer groups, live-editable `TySh` CJK/Latin text layers, non-destructive `lfx2` layer styles, Bézier vector masks, pattern fills, and adjustment layers ready for manual fine-tuning in Photoshop, Photopea, or GIMP.
+- **1:1 GIMP-Aligned Pure-Rust Kernel**: Mirrors GNOME GIMP's C module hierarchy in safe Rust with linear-light premultiplied RGBA, perceptual sRGB, and CIE 1976 LAB (D50) compositing, procedural & textured brushes, stateful wet smudging, and Poisson Laplace seamless healing.
+- **Agent-Native Guardrails & $O(1)$ Rollback**: Backed by `64×64` Copy-on-Write (`Arc<Tile64>`) tiles for instant transactional snapshots (`checkpoint` / `rollback` / `undo`) and 6 automatic visual quality invariants (`OVF`, `WCAG`, `OCC`, `CLIP`, `TEAR`, `SEAM`).
+
+---
+
+## Showcase Demos
+
+### Demo 1: 1:1 Oil-Painting Brushstroke Recreation
+
+> **Prompt:** `使用Kalque mcp用画笔1:1复刻这张图,油画风格`
+> *(Use Kalque MCP to recreate this image 1:1 with paintbrushes in an oil-painting style.)*
+
+Connected via the Kalque MCP server, an AI agent inspects the reference illustration and paints it stroke-by-stroke onto the canvas — layering base washes, impasto texture strokes, contour linework, and wet pickup-buffer smudging to achieve a rich oil-painted surface while faithfully preserving character proportions and typography.
+
+| Reference Image (`doc/chiikawa_orign.jpg`) | Kalque Brush Recreation (`doc/chiikawa_draw.png`) |
+| :---: | :---: |
+| <img src="doc/chiikawa_orign.jpg" alt="Original Chiikawa Reference" width="420" /> | <img src="doc/chiikawa_draw.png" alt="Kalque Oil Painting Output" width="420" /> |
+
+<p align="center">
+  <video src="doc/chiikawa_timelapse.mp4" controls muted loop width="720"></video>
+  <br />
+  🎬 <a href="doc/chiikawa_timelapse.mp4"><strong>Watch Stroke-by-Stroke Painting Timelapse (MP4)</strong></a>
+</p>
+
+---
+
+### Demo 2: Structured Multi-Layer Promotional Poster Design
+
+> **Prompt:** `使用Kalque设计一张Kalque软件的宣传海报，图层设计要合理方便手工微调`
+> *(Design a promotional poster for Kalque using Kalque, with well-structured layers for easy manual fine-tuning.)*
+
+Kalque authors a complete product poster organized into semantic layer groups (`lsct`) with color tags, live-editable Adobe `TySh` text layers, non-destructive `lfx2` layer styles (bevel & emboss, inner/outer glows, gradient strokes, drop shadows), `vmsk` Bézier vector masks, and tiled `PtFl` background patterns. Designers can open the exported `.psd` directly to edit copy, adjust typography, or tweak individual layer effects by hand.
+
+<p align="center">
+  <img src="doc/poster.png" alt="Kalque Structured Promotional Poster" width="760" />
+</p>
+
+<p align="center">
+  <video src="doc/poster_timelapse.mp4" controls muted loop width="720"></video>
+  <br />
+  🎬 <a href="doc/poster_timelapse.mp4"><strong>Watch Layer-by-Layer Construction Timelapse (MP4)</strong></a>
+</p>
+
+---
+
+## Features & Capabilities
+
+### 1. Non-Destructive PSD & 64-Bit Large Document PSB Engine
+- **Bidirectional `.psd` & `.psb` I/O**: Reads and writes multi-channel `.psd` and 64-bit `.psb` documents up to `300,000 × 300,000` px with streaming PackBits RLE encoding, automatic `.psb` promotion above `30,000` px, and 1/8/16/32-bit channel decoding across RGB, CMYK, Lab, Grayscale, Indexed, and Multichannel modes.
+- **Live Editable Typography (`TySh` / `Txt2`)**: Shapes CJK and Latin TrueType/OpenType outlines while emitting full Adobe ATE `EngineData` descriptors so point text, paragraph boxes, and pill badges remain double-click editable in desktop editors.
+- **Non-Destructive Layer Styles (`lfx2` / `lrFX`)**: Real-time 2D Euclidean distance-transform rendering and round-trip serialization for Drop Shadow, Inner Shadow, Outer/Inner Glow, Color/Gradient/Pattern Overlay, Inside/Center/Outside Stroke, Bevel & Emboss, Satin, and `iOpa` Fill Opacity (including stackable `*Multi` effects).
+- **Adjustment Layers, Vector Masks & Patterns**: Full support for 9 PSD adjustment layers (`levl`, `curv`, `hue2`, `blnc`, `mixr`, `expA`, `phfl`, `blwh`, `nvrt`), 8× supersampled cubic Bézier `vmsk` vector masks with boolean Pathfinder ops (`combine`, `subtract`, `intersect`, `exclude`), `Patt`/`Pat2`/`Pat3` pattern libraries with `PtFl` Pattern Fill layers, and `SoLd`/`lnk2` Smart Objects.
+
+### 2. Painting, Retouching, Matting & Spatial Warping
+- **Procedural & Textured Brushes**: Sub-pixel Catmull-Rom, cubic Bézier, arc, and alpha-contour stroke resampling with Gaussian hardness LUTs, tangent-following `.gbr`/SVG/PNG/WebP custom stamp brushes, pressure taper, and mirror/Mandala symmetry.
+- **Wet Paint & Seamless Retouching**: Stateful pickup-buffer wet `smudge` in straight linear RGBA, 500-iteration adaptive-SOR Poisson Laplace `heal` / `heal_line` for seamless blemish removal, `clone` stamp, perceptual `dodge`/`burn`, and local `convolve`.
+- **Matting, 3D Perspective & Print Preflight**: YCbCr `chroma_key` with spill suppression, contiguous `magic_wand` / `wand_cut`, global `select_color`, morphological `grow`/`shrink`/`border`, 8-DOF homography `perspective` quad warping, fold-free Liquify `warp`, plus the companion `kalque-print` preflight auditor (CMYK Total Ink Coverage, out-of-gamut detection, 300-DPI sizing, and bleed verification).
+
+### 3. Lightweight Headless Runtime & Agent-Native Guardrails
+- **~2 MB Zero-Dependency Headless Footprint**: Pure Rust from pixel math to image/PSD codecs — runs completely headless without Cairo, GEGL, ImageMagick, or a display server, shipping as an ~2 MB native executable or single-file `.wasm` module across Linux, macOS, Windows, Node.js, Deno, Bun, and Web.
+- **$O(1)$ Copy-on-Write Tile Memory**: `TileSurface` partitions canvases into reference-counted `64×64` tiles (`Arc<Tile64>`), making snapshots, undo, and strict auto-rollbacks instantaneous regardless of layer count.
+- **6 Automatic Visual Invariants**: Every `eval` audits safe-zone/canvas overflow (`OVF`), text readability contrast (`WCAG`), subject occlusion (`OCC`), highlight clipping (`CLIP`), Liquify mesh fold/tearing (`TEAR`), and healing boundary continuity (`SEAM`). When `strict=true`, violations automatically roll back the scene.
+- **Constrained Decoding & Low-Token Introspection**: Ships a formal GBNF grammar (`grammar/kalque_pipe.gbnf`) for `llama.cpp` / `vLLM` / `XGrammar` and progressive on-demand operator discovery across 4 MCP tools (`eval`, `inspect`, `tx`, `export`).
+
+<details>
+<summary><strong>1:1 GNOME GIMP Source Tree Mapping (<code>crates/kalque-core/src/</code>)</strong></summary>
+
+<br />
+
+To make `kalque-core` immediately navigable for graphics engineers and GNOME GIMP contributors, every subsystem mirrors GIMP's exact directory and module layout:
+
+| GIMP C Path (`gimp/`) | `kalque-core/src/` Module | Responsibility |
 | :--- | :--- | :--- |
 | `app/core/gimpbuffer.c` | `app/core/gimpbuffer.rs` | `64×64` Copy-on-Write (`Arc<Tile64>`) `TileSurface` buffer |
-| `app/core/gimpimage.c`, `gimpimage-guides.c`, `gimpimage-undo.c` | `app/core/gimpimage.rs` | `CanvasScene`, `SceneState`, resolution PPI, guides, `Patt` registry & CoW undo snapshots |
+| `app/core/gimpimage*.c` | `app/core/gimpimage.rs`, `gimpimage_audit.rs` | `CanvasScene`, PPI resolution, guides, pattern registry, CoW undo & 6 visual invariants |
 | `app/core/gimplayer.c` | `app/core/gimplayer.rs` | `Layer`, `LayerKind` (Raster, Shape, Text, Group, Adjustment), `bake_styles` |
 | `app/core/gimpprojection.c`, `gimpgrouplayer.c` | `app/core/gimpprojection.rs` | Pass-Through (`pass`) & Isolated (`norm`) groups, `clbl` clipping chains, `knko` knockout |
 | `app/core/gimpbezierdesc.c`, `gimpscanconvert.c` | `app/core/gimpbezierdesc.rs` | Cubic Bézier subpaths, boolean Pathfinder ops & 8× sub-pixel AA scanline rasterizer |
-| `app/core/gimpbrush-load.c`, `gimpbrush-save.c` | `app/core/gimpbrush.rs` | GIMP `.gbr` v2 grayscale & RGBA brush codec |
-| `app/core/gimppattern.c`, `gimpdrawable-bucket-fill.c` | `app/core/gimppattern.rs` | `PatternBitmap`, `PsdPattern`, `PsdPatternFillSpec` & periodic bilinear/MIP sampler |
-| `app/core/gimpchannel-select.c` | `app/core/gimpchannel_select.rs` | Contiguous Magic Wand, Select by Color, YCbCr Chroma Key & morphological Grow/Shrink |
-| `app/core/gimpdrawable-fill.c`, `gimpdrawable-gradient.c` | `app/core/gimpdrawable_fill.rs` | Analytic SDF rounded rectangles, ellipses & multi-stop gradients |
-| `app/core/gimpdrawable-transform.c`, `gimp-transform-utils.c` | `app/core/gimpdrawable_transform.rs` | 8-DOF homography `perspective_warp`, Liquify `paint_warp`, Lanczos-3 & crop/flip/rotate |
-| `app/core/gimpdrawable-filters.c` | `app/core/gimpdrawable_filters.rs` | Separable $O(N)$ Gaussian blur, Unsharp Mask, Vignette, Film Grain, Drop Shadow & Mask |
-| `app/core/gimpimagefile.c` | `app/core/gimpimagefile.rs` | In-memory WASM VFS + auto-detecting PNG / JPEG / WebP / SVG (`resvg`) / GBR / PSD / PSB loader |
-| `app/operations/layer-modes/gimp-layer-modes.c`, `gimpoperationnormal.c` | `app/operations/layer_modes/gimp_layer_modes.rs` | `BlendMode` routing (`RGB_LINEAR`, `RGB_PERCEPTUAL`, `CIE LAB`) & Porter-Duff compositing |
-| `app/operations/layer-modes/gimpoperationlayermode-blend.c` | `app/operations/layer_modes/gimpoperationlayermode_blend.rs` | Exact GIMP 2.10/3.0 per-channel, HSV, HSL & Pegtop Soft Light blend math kernels |
-| `app/operations/gimpoperationlevels.c` | `app/operations/gimpoperationlevels.rs` | `LevelsChannel`, `PsdLevelsSpec`, `apply_levels_full` |
-| `app/operations/gimpoperationcurves.c`, `app/core/gimpcurve.c` | `app/operations/gimpoperationcurves.rs` | `PsdCurvesSpec`, monotone Fritsch-Carlson & GIMP 4-neighbor spline 1024-entry LUTs |
-| `app/operations/gimpoperationhuesaturation.c` | `app/operations/gimpoperationhuesaturation.rs` | `PsdHueSatSpec`, 6-hextant angular feathering & Rec.709 `Colorize` |
-| `app/operations/gimpoperationcolorbalance.c` | `app/operations/gimpoperationcolorbalance.rs` | `PsdColorBalanceSpec`, Shadows/Midtones/Highlights with HSL lightness preservation |
-| `app/operations/gimpoperationpointfilter.c` | `app/operations/gimpoperationpointfilter.rs` | Channel Mixer, Exposure, Photo Filter, Black & White, Brightness/Contrast, Posterize, Threshold |
-| `app/paint/gimppaintcore-stroke.c`, `gimpsymmetry.c` | `app/paint/gimppaintcore_stroke.rs` | Arc-length resampling, Catmull-Rom / Bézier / arc splines, contour tracing & Mandala symmetry |
-| `app/paint/gimpbrushcore.c`, `gimppaintbrush.c` | `app/paint/gimpbrushcore.rs` | Parametric Gaussian hardness LUT & custom RGBA/SVG/`.gbr` texture brushes |
-| `app/paint/gimpsmudge.c` | `app/paint/gimpsmudge.rs` | Stateful pickup-buffer wet smudge in straight linear RGBA |
-| `app/paint/gimpheal.c`, `gimpclone.c` | `app/paint/gimpheal.rs` | 500-iteration adaptive-SOR Poisson Laplace seamless healing & Clone Stamp |
-| `app/paint/gimpdodgeburn.c`, `gimpconvolve.c`, `gimperaser.c` | `app/paint/gimpdodgeburn.rs` | Perceptual Dodge/Burn, local Blur/Sharpen convolve & Eraser |
-| `app/text/gimptextlayout.c`, `gimptextlayout-render.c` | `app/text/gimptextlayout.rs` | TrueType/OpenType CJK/Latin shaping (`ab_glyph`) & `badge_pill` |
-| `app/text/gimptextlayer.c` | `app/text/gimptextlayer.rs` | `PsdTextLayerInfo` & 2×3 affine multi-run rich text rasterizer |
-| `plug-ins/common/file-png.c`, `file-webp`, `file-svg.c` | `plug_ins/common/file_png_jpg_webp_svg.rs` | Lossless PNG / WebP, JPEG, SVG layout blueprint & extension export router |
-| `plug-ins/file-psd/psd.h`, `psd.c` | `plug_ins/file_psd/psd.rs` | `PsdDocument`, `PsdColorMode`, `PsdLayerMeta` & public import entry points |
-| `plug-ins/file-psd/psd-util.h`, `psd-util.c` | `plug_ins/file_psd/psd_util.rs`, `psd_descriptor.rs` | Big/Little-Endian `PsdCursor`, PSB 64-bit key table, PackBits RLE, `ActionDescriptor` & `tdta` |
-| `plug-ins/file-psd/psd-image-res-load.c` | `plug_ins/file_psd/psd_image_res_load.rs` | Complete Section 3 Image Resources (`1005`..`2999`: Resolution, Guides, Paths, ICC, Comps) |
-| `plug-ins/file-psd/psd-thumb-load.c` | `plug_ins/file_psd/psd_thumb_load.rs` | `1033` BGR-swapped & `1036` RGB JFIF thumbnail decoder |
-| `plug-ins/file-psd/psd-layer-res-load.c` | `plug_ins/file_psd/psd_layer_res_*.rs`, `psd_lfx2_*.rs` | Adjustments, `vmsk`/`vscg`/`vstk`, `SoCo`/`GdFl`/`PtFl`, `Patt`/`Pat2`/`Pat3`, `TySh`, `SoLd`/`lnk2`, `lrFX` & `lfx2` |
-| `plug-ins/file-psd/psd-load.c` | `plug_ins/file_psd/psd_load.rs`, `psd_layer_info_load.rs`, `psd_channel_load.rs` | Section 1–5 PSD/PSB hierarchical layer tree & 1/8/16/32-bit multi-channel pixel assembler |
-| `plug-ins/file-psd/psd-export.c` | `plug_ins/file_psd/psd_export.rs` | Streaming PackBits RLE PSD (`version=1`) & **64-bit PSB (`version=2`)** exporter |
+| `app/core/gimpbrush*.c` | `app/core/gimpbrush.rs` | GIMP `.gbr` grayscale & RGBA brush codec |
+| `app/core/gimppattern.c` | `app/core/gimppattern.rs` | `PatternBitmap`, `PsdPattern`, `PsdPatternFillSpec` & periodic bilinear/MIP sampler |
+| `app/core/gimpchannel-select.c` | `app/core/gimpchannel_select.rs` | Magic Wand, Select by Color, YCbCr Chroma Key & morphological Grow/Shrink |
+| `app/core/gimpdrawable-*.c` | `app/core/gimpdrawable_fill.rs`, `_transform.rs`, `_filters.rs` | Analytic SDF shapes, gradients, 8-DOF perspective, Liquify warp, Lanczos-3 & spatial filters |
+| `app/core/gimpimagefile.c` | `app/core/gimpimagefile.rs` | In-memory WASM VFS + auto-detecting PNG / JPEG / WebP / SVG / GBR / PSD / PSB loader |
+| `app/operations/layer-modes/*.c` | `app/operations/layer_modes/*.rs` | `RGB_LINEAR`, `RGB_PERCEPTUAL` & `CIE LAB` blend spaces, Porter-Duff & Soft Light kernels |
+| `app/operations/gimpoperation*.c` | `app/operations/gimpoperation*.rs` | Levels, Curves, Hue-Saturation, Color Balance, Channel Mixer, Exposure, Photo Filter & 2D EDT |
+| `app/paint/*.c` | `app/paint/*.rs` | Stroke resampling, symmetry, texture brushes, wet smudge, SOR Poisson heal, clone & dodge/burn |
+| `app/text/*.c` | `app/text/gimptextlayout.rs`, `gimptextlayer.rs` | TrueType/OpenType CJK/Latin shaping (`ab_glyph`), `badge_pill` & `TySh` affine rich text |
+| `plug-ins/common/file-*.c` | `plug_ins/common/file_png_jpg_webp_svg.rs` | Lossless PNG / WebP, JPEG, SVG layout blueprint & extension export router |
+| `plug-ins/file-psd/*.c` | `plug_ins/file_psd/*.rs` | Full Section 1–5 PSD & 64-bit PSB parser, `lfx2`/`TySh`/`vmsk`/`Patt`/`SoLd` codecs & RLE exporter |
 
-## What's New in v0.9.0 (64-Bit PSB Large Document Export + `Patt` & `PtFl` Pattern Engine + 1:1 GIMP Refactor)
+</details>
 
-- **64-Bit Large Document PSB (`version = 2`) Exporter (`plug_ins/file_psd/psd_export.rs`)**:
-  - Exports `.psb` up to `300,000 × 300,000` px with `version = 2` header, 8-byte `u64` Layer & Mask Info / Layer Info / per-channel byte lengths, 4-byte `u32` PackBits RLE scanline byte-count tables, 8-byte `u64` lengths on PSB `_BIG_KEYS` tagged blocks, streaming scanline RLE merged composite encoding (avoiding $O(W \cdot H)$ planar allocation on >30,000 px canvases), and automatic PSD v1 $\rightarrow$ PSB v2 promotion above `30,000` px matching GIMP `psd-export.c`.
-- **`Patt` / `Pat2` / `Pat3` VirtualMemoryArrayList & `PtFl` Pattern Fill Pipeline**:
-  - Decodes & encodes Photoshop `Patt` / `Pat2` / `Pat3` pattern libraries (`VirtualMemoryArrayList` across Bitmap, Grayscale, Indexed, RGB, CMYK, Lab & Multichannel, 1/8/16/32-bit depths, Raw / PackBits RLE / zlib ZIP / ZIP-Prediction, plus slot `max_channels + 1` sheet transparency alpha).
-  - Decodes, non-destructively renders (periodic bilinear above `50%` scale + multi-tap box area-averaging at $\le 50\%$ scale + integer anchor snapping at `100%` / `0°`), and exports `PtFl` Pattern Fill layers (`0×0` pixel rect + `fxrp` reference origin + optional `-2` user mask & `vmsk` vector mask), `lfx2` `patternFill` / `patternFillMulti` (`PatternOverlayStyle`), `FrFX` `Ptrn` pattern strokes, and `vscg` `PtFl` vector shape pattern fills.
-  - Added `Kalque-Pipe` v0.9 primitives: `define_pattern("name", tile, w=, h=, id=)`, `pattern_fill("name", scale=100, angle=0, phase=(0,0), align=true)`, `fx_pattern_overlay(...)`, and `fx_stroke(..., pattern=)`.
+---
 
-## Quickstart (`define_pattern`, `pattern_fill`, `.psb` Export, Native & `npx` WASM)
+## `Kalque-Pipe` (`.kq`) Operator Overview
+
+`Kalque-Pipe` is a deterministic, expression-oriented 2D graphics DSL supporting persistent layer variables, reusable `def` macros, `[expr for i in range(n)]` list comprehensions, relational layout anchors (`below`, `above`, `beside`, `inside`), and left-to-right `|` operator pipelines.
+
+```python
+canvas(1200, 630, bg="#0b1020", safe=48, ppi=300)
+global_light(angle=125, alt=35)
+
+card = rect(480, 320, radius=24, fill="#ffffff")
+  | place(at=anchor("right_safe"))
+  | fill_opacity(0.08)
+  | fx_grad_overlay([(0, "#38bdf844"), (1, "#a855f733")], angle=120)
+  | fx_stroke(size=2, pos="inside", stops=[(0, "#38bdf8"), (1, "#f472b6")])
+  | fx_shadow(blur=24, dist=14, color="#020617cc")
+  | named("glass_card")
+
+tag = badge_pill("EDITABLE PSD", bg="#0ea5e933", fg="#7dd3fc", stroke="#38bdf8", size=16)
+  | place(at=anchor("top_left_safe"), dy=32)
+
+headline = text("Layer-Native Graphics\nfor AI Agents", size=52, weight=700, color="#f8fafc", max_w=540)
+  | below(tag, gap=24)
+  | fx_outer_glow(blur=16, color="#38bdf866")
+  | named("hero_title")
+```
+
+### Built-In Operator Summary (105 Operators = 41 Functions + 64 Pipe `|` Ops)
+
+| Domain | Representative Operators | Purpose |
+| :--- | :--- | :--- |
+| **1. Canvas, Document & Math** | `canvas`, `global_light`, `guide`, `define_pattern`, `import_psd`, `del`, `range`, `sin`, `cos`, `sqrt`, `abs`, `str` | Initialize document dimensions/PPI/safe margins, register patterns, import `.psd`/`.psb`, and compute procedural coordinates |
+| **2. Sources, Shapes, Text & Paths** | `open`, `layer`, `pattern_fill`, `group`, `rect`, `ellipse`, `gradient`, `text`, `badge_pill`, `anchor`, `brush`, `brush_tex`, `line`, `spline`, `bezier`, `arc`, `along_alpha` | Load assets, construct analytic shapes/gradients, shape CJK/Latin text, organize layer folders, and build stroke/brush paths |
+| **3. Non-Destructive PSD Adjustments & Vector Masks** | `adj_levels`, `adj_curves`, `adj_hsl`, `adj_color_balance`, `adj_channel_mixer`, `adj_exposure`, `adj_photo_filter`, `adj_black_white`, `adj_invert`, `vmask_ellipse`, `vmask_rect`, `vmask_bezier` | Create live Photoshop adjustment layers and boolean cubic Bézier vector mask subpaths |
+| **4. Layout, Transform & Compositing (`\|`)** | `move`/`translate`, `place`, `below`, `above`, `beside`, `inside`, `fit`, `resize`, `crop`, `flip`, `rot`/`rotate`, `perspective`, `warp`, `named`, `opacity`, `fill_opacity`, `blend`, `clip_to`, `clip_group`, `knockout`, `color_tag` | Relational layout without manual coordinate math, 8-DOF perspective & Liquify warp, blend modes, clipping chains, and knockout |
+| **5. Selection, Matting & Masks (`\|`)** | `chroma_key`, `magic_wand`, `wand_cut`, `select_color`, `color_cut`, `grow`, `shrink`, `border`, `mask`, `vmask` | Green-screen extraction with despill, flood/color cutouts, morphological fringe cleanup, alpha masks, and vector masks |
+| **6. PSD Layer Styles `lfx2` (`\|`)** | `fx_shadow`, `fx_inner_shadow`, `fx_outer_glow`, `fx_inner_glow`, `fx_stroke`, `fx_color_overlay`, `fx_grad_overlay`, `fx_pattern_overlay`, `fx_bevel`, `fx_satin`, `bake_styles` | Attach non-destructive, editable Photoshop layer effects (or rasterize on demand with `bake_styles()`) |
+| **7. Pixel Grading & Paint Engine (`\|`)** | `levels`, `curves`, `color_balance`, `hsl`, `temp`, `vignette`, `grain`, `blur`, `sharpen`, `shadow`, `stroke_out`, `stroke`, `smudge`, `heal`, `heal_line`, `clone`, `dodge`, `burn`, `convolve`, `erase` | Direct pixel color grading, spatial filters, procedural/textured brushwork, wet smudging, and Poisson Laplace healing |
+
+> Query the complete operator catalog or any single operator signature at any time via `npx kalque spec --topic all` or `inspect(op="<name>")`.
+
+---
+
+## Installation & Usage
+
+### 1. Zero-Install CLI via `npx` / npm (WebAssembly)
+
+Run Kalque directly on any machine with Node.js — zero native compilation or system libraries required:
 
 ```bash
-# 1. Run all workspace unit & integration tests (0 warnings) & build static release
+# Evaluate a .kq script with strict visual linting and export both PNG and layered PSD
+npx kalque eval examples/hero_poster.kq --strict --out poster.png --out poster.psd
+
+# Audit visual invariants (OVF, WCAG, OCC, CLIP, TEAR, SEAM) as JSON
+npx kalque lint --json examples/hero_poster.kq
+
+# Browse the operator catalog, domain topics, or GBNF grammar
+npx kalque spec --topic all
+npx kalque spec --topic paint
+npx kalque spec --gbnf
+```
+
+Or install globally:
+
+```bash
+npm install -g kalque
+kalque eval script.kq --strict --out output.png --out output.psb
+```
+
+### 2. MCP Server Setup (Claude Desktop, Cursor, Windsurf, Cline, etc.)
+
+Add Kalque to your MCP client configuration to grant AI agents interactive layer authoring, painting, inspection, and PSD/PSB export capabilities:
+
+```json
+{
+  "mcpServers": {
+    "kalque": {
+      "command": "npx",
+      "args": ["-y", "kalque", "mcp"]
+    }
+  }
+}
+```
+
+*(If you built from Rust source, you can also point `"command"` directly to the native `kalque-mcp` binary for maximum throughput.)*
+
+The MCP server exposes 4 focused tools:
+- **`eval`**: Execute `Kalque-Pipe` code in the persistent session (`strict=true` auto-rolls back on visual lint errors; `out` writes `.png`/`.jpg`/`.webp`/`.psd`/`.psb`/`.svg` and returns inline image previews).
+- **`inspect`**: Query the full operator catalog (`topic="all"`), domain docs (`paint`, `psd`, `fx`, `adj`, `vmask`, etc.), exact single-operator signatures (`op="smudge"`), or JSON scene/layer audit telemetry.
+- **`tx`**: Manage $O(1)$ Copy-on-Write scene snapshots (`checkpoint`, `rollback`, `undo`, `reset`).
+- **`export`**: Export the current canvas session to one or more file formats with optional safe-zone/bounding-box diagnostic annotations (`annotate=true`).
+
+For agent prompt integration, see [`SKILL.md`](SKILL.md) and [`llms.txt`](llms.txt).
+
+### 3. JavaScript / TypeScript WebAssembly SDK
+
+Embed Kalque directly inside Node.js, Deno, Bun, or browser applications with zero npm dependencies:
+
+```javascript
+import { writeFileSync } from "node:fs";
+import { loadKalque } from "kalque";
+
+const kalque = await loadKalque();
+const session = kalque.createSession();
+
+const report = session.eval(`
+  canvas(800, 450, bg="#0f172a", safe=32)
+  title = text("Hello Kalque", size=48, weight=700, color="#f8fafc")
+    | place(at=anchor("center"))
+    | fx_outer_glow(blur=14, color="#38bdf8aa")
+`);
+console.log(report);
+
+writeFileSync("hello.png", session.exportBytes("png"));
+writeFileSync("hello.psd", session.exportBytes("psd"));
+session.dispose();
+```
+
+### 4. Building Native Binaries from Source (Rust)
+
+Building from source produces standalone native executables (`kalque`, `kalque-mcp`, and the print preflight auditor `kalque-print`):
+
+```bash
+# 1. Run the workspace unit & round-trip integration test suite
 cargo test --workspace --all-targets
+
+# 2. Build optimized static-release native binaries (output in target/static-release/)
 cargo build --profile static-release --workspace
 
-# 2. Build WASM & run live Node/MCP + PSB v2 + Patt/PtFl round-trip suite
+# 3. Run the print preflight auditor (CMYK ink limit, gamut, 300-DPI sizing & bleed check)
+./target/static-release/kalque-print examples/hero_poster.kq
+
+# 4. (Optional) Rebuild the WebAssembly module and run the Node/MCP smoke suite
 npm run build:wasm
 npm test
 ```
+
+---
+
+## Supported Formats
+
+| Format | Import (`open` / `import_psd`) | Export (`--out` / `export`) | Notes |
+| :--- | :---: | :---: | :--- |
+| **Adobe PSD (`.psd`)** | ✅ | ✅ | Multi-channel, nested groups, live `TySh` text, `lfx2` styles, adjustments, `vmsk`, `Patt`/`PtFl`, `SoLd` |
+| **Adobe PSB (`.psb`)** | ✅ | ✅ | 64-bit Large Document Format up to `300,000 × 300,000` px with streaming RLE |
+| **PNG (`.png`)** | ✅ | ✅ | Lossless RGBA8 with ordered dithering from linear float |
+| **WebP (`.webp`)** | ✅ | ✅ | Lossless & alpha-preserving WebP |
+| **JPEG (`.jpg`, `.jpeg`)** | ✅ | ✅ | Configurable quality (`1..100`) & embedded PSD JFIF thumbnails |
+| **SVG (`.svg`)** | ✅ | ✅ | W3C vector rasterization via `resvg` on import; layout blueprint export |
+| **GIMP Brush (`.gbr`)** | ✅ | ✅ | Grayscale mask & RGBA custom stamp brush tips |
+
+---
+
+## License
+
+Released under the [MIT License](Cargo.toml).

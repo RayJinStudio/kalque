@@ -24,7 +24,7 @@ function toolsSchema() {
   return [
     {
       name: "eval",
-      description: `Run Kalque-Pipe v0.9 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.psb/.svg + inline image).\n${specPipe}`,
+      description: `Run Kalque-Pipe (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.psb/.svg + inline image).\n${specPipe}`,
       inputSchema: {
         type: "object",
         properties: {
@@ -45,8 +45,12 @@ function toolsSchema() {
         properties: {
           topic: {
             type: "string",
-            enum: ["all", "ops", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
-            description: "Pass 'all' for full 105-operator catalog, or a domain topic.",
+            enum: ["all", "ops", "fonts", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
+            description: "Pass 'all' for full 105-operator catalog, 'fonts' for available system fonts, or a domain topic.",
+          },
+          filter: {
+            type: "string",
+            description: "Optional substring or |-separated filter when topic='fonts' (e.g. 'cjk', 'serif', 'kai|song').",
           },
           op: { type: "string", description: "Exact signature lookup for any single operator (e.g. 'fx_stroke', 'adj_curves')." },
           layer: { type: "string" },
@@ -68,7 +72,7 @@ function toolsSchema() {
     },
     {
       name: "export",
-      description: "Export scene to .png, .jpg/.jpeg, .webp, RLE .psd (v1) / 64-bit .psb (v2), .gbr, or .svg.",
+      description: "Export scene to .png, .jpg/.jpeg, .webp, layered .psd / 64-bit .psb, .gbr, or .svg.",
       inputSchema: {
         type: "object",
         properties: {
@@ -128,7 +132,13 @@ function callTool(name, args = {}) {
     }
     if (name === "inspect") {
       if (args.op) return mcpOk(kalque.spec(args.op, false));
-      if (args.topic) return mcpOk(kalque.spec(args.topic, false));
+      if (args.topic) {
+        const q =
+          String(args.topic).toLowerCase() === "fonts" && args.filter
+            ? `fonts:${args.filter}`
+            : args.topic;
+        return mcpOk(kalque.spec(q, false));
+      }
       return mcpOk(session.inspect(args.layer ?? ""));
     }
     if (name === "tx") {

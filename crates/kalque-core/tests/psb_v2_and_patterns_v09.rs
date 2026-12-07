@@ -49,7 +49,7 @@ fn psb_v2_64bit_export_and_30020px_large_document_roundtrip() {
     assert_eq!(&psb_bytes[0..4], b"8BPS");
     assert_eq!(u16::from_be_bytes([psb_bytes[4], psb_bytes[5]]), 2);
 
-    let doc = decode_psd_bytes(&psb_bytes, Path::new("test_v09.psb")).expect("decode v09 psb");
+    let doc = decode_psd_bytes(&psb_bytes, Path::new("test_large.psb")).expect("decode psb");
     assert_eq!(doc.version, 2);
     assert_eq!(doc.width, 160);
     assert_eq!(doc.height, 120);

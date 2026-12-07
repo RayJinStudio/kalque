@@ -28,6 +28,7 @@ pub fn vfs_put_asset(key: &str, bytes: Vec<u8>) {
 
 pub fn vfs_clear_assets() {
     VIRTUAL_ASSETS.with(|cell| cell.borrow_mut().clear());
+    crate::app::text::gimptextlayout::clear_font_vec_cache();
 }
 
 /// Register an in-memory default `.ttf`/`.ttc` font buffer (used by WASM hosts so CJK/Latin renders identically).
@@ -35,6 +36,7 @@ pub fn vfs_set_default_font(bytes: Vec<u8>, collection_index: u32) {
     VIRTUAL_DEFAULT_FONT.with(|cell| {
         *cell.borrow_mut() = Some((bytes, collection_index));
     });
+    crate::app::text::gimptextlayout::clear_font_vec_cache();
 }
 
 pub fn vfs_get_default_font() -> Option<(Vec<u8>, u32)> {

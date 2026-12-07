@@ -14,6 +14,8 @@ pub struct LayerAudit {
     pub bbox: [i32; 4],
     pub fill_opacity: f32,
     pub active_styles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
     pub overflow_pct: f32,
     pub wcag_ratio: Option<f32>,
     pub wcag_grade: Option<String>,
@@ -266,11 +268,13 @@ pub fn audit_scene(scene: &CanvasScene) -> SceneLintReport {
         if layer.vector_mask.as_ref().is_some_and(|v| !v.disabled) {
             active_styles.push("vmask".to_string());
         }
+        collect_font_warnings_recursive(layer, &mut warnings);
         layer_audits.push(LayerAudit {
             name: layer.name.clone(),
             bbox,
             fill_opacity: layer.fill_opacity,
             active_styles,
+            font: layer.telemetry.resolved_font.clone(),
             overflow_pct,
             wcag_ratio,
             wcag_grade,
@@ -293,6 +297,26 @@ pub fn audit_scene(scene: &CanvasScene) -> SceneLintReport {
         max_seam_rms: max_seam,
         warnings,
         layers: layer_audits,
+    }
+}
+
+fn collect_font_warnings_recursive(layer: &super::gimplayer::Layer, warnings: &mut Vec<String>) {
+    if !layer.visible || layer.is_helper {
+        return;
+    }
+    if let Some(ref note) = layer.telemetry.font_fallback_note {
+        warnings.push(format!("font_fallback({}: {note})", layer.name));
+    }
+    if layer.telemetry.missing_glyphs > 0 {
+        warnings.push(format!(
+            "missing_glyphs({}={} tofu chars)",
+            layer.name, layer.telemetry.missing_glyphs
+        ));
+    }
+    if let LayerKind::Group { ref children, .. } = layer.kind {
+        for ch in children {
+            collect_font_warnings_recursive(ch, warnings);
+        }
     }
 }
 

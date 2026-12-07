@@ -60,6 +60,9 @@ pub struct PaintTelemetry {
     pub tear_pixels: usize,
     pub max_seam_rms: f32,
     pub spine_preview: Vec<Vec<(f32, f32)>>,
+    pub resolved_font: Option<String>,
+    pub font_fallback_note: Option<String>,
+    pub missing_glyphs: usize,
 }
 
 /// Deterministic Xorshift64* PRNG for 100% byte-identical brush jitter across platforms.

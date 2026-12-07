@@ -1,4 +1,4 @@
-# Kalque v0.8.0 Showcase — Complete 1:1 GIMP file-psd Engine (Channel Mixer, Guides, 300 PPI, Bezier Masks & Styles)
+# Kalque Showcase — Complete 1:1 GIMP file-psd Engine (Channel Mixer, Guides, 300 PPI, Bezier Masks & Styles)
 canvas(1200, 630, bg="#070b14", safe=48, ppi=300)
 global_light(angle=125, alt=35)
 guide(48, vertical=true)
@@ -64,7 +64,7 @@ r2 = spec_row(2, "SoLd/lnk2", "内嵌 PNG/JPEG/PSD 解包 + 四点透视变换")
 r3 = spec_row(3, "MIB8 & Adj", "小端翻转 · mixr/expA/phfl/blwh · 白底去预乘")
 
 # 4. Header Badge & Master Exposure Polish
-top_badge = badge_pill("KALQUE v0.8.0 · COMPLETE GIMP PSD/PSB PARSER", bg="#0f172aee", fg="#fbbf24", stroke="#fbbf2488", size=16, pad=(20, 8))
+top_badge = badge_pill("KALQUE · COMPLETE GIMP PSD/PSB PARSER", bg="#0f172aee", fg="#fbbf24", stroke="#fbbf2488", size=16, pad=(20, 8))
   | place(64, 56)
   | fx_outer_glow(blur=14, color="#fbbf2455")
 

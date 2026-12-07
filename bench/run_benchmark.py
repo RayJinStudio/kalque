@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Automated Head-to-Head Benchmark Suite (`bench/run_benchmark.py`):
-Evaluates Kalque v0.4.0 (`Kalque-Pipe`) vs. Idiomatic Python `Pillow` (`PIL`)
+Evaluates Kalque (`Kalque-Pipe`) vs. Idiomatic Python `Pillow` (`PIL`)
 across 6 canonical 2D compositing, retouching, matting & perspective tasks.
 """
 import json
@@ -275,7 +275,7 @@ def main():
             exec(p_code, ns)
             pil_ms = (time.perf_counter() - t0) * 1000.0
 
-            # 2. Run Kalque v0.4.0 native binary (PNG + RLE PSD + JSON lint)
+            # 2. Run Kalque native binary (PNG + RLE PSD + JSON lint)
             kalque_png = RESULTS_DIR / f"{tid}_kalque.png"
             kalque_psd = tmp_dir / f"{tid}.psd"
             t1 = time.perf_counter()
@@ -320,7 +320,6 @@ def main():
             )
 
     summary = {
-        "version": "0.4.0",
         "binary_kb": round(KALQUE_BIN.stat().st_size / 1024.0, 1),
         "total_pillow_tokens": total_pil_toks,
         "total_kalque_tokens": total_kalque_toks,

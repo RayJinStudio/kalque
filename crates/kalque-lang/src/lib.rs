@@ -1,4 +1,4 @@
-//! `kalque-lang` v0.2: Zero-dep `Kalque-Pipe` parser & evaluator with `def` macros, `[... for i in ...]` comprehensions, indexing, Layer Groups, and `clip_to`.
+//! `kalque-lang`: Zero-dep `Kalque-Pipe` parser & evaluator with `def` macros, `[... for i in ...]` comprehensions, indexing, Layer Groups, and `clip_to`.
 
 use kalque_core::filters::{
     apply_color_balance, apply_curves, apply_drop_shadow, apply_film_grain, apply_hsl,
@@ -16,8 +16,11 @@ use kalque_core::paint::{
 };
 use kalque_core::paint::{paint_texture_stroke, TextureBrushSpec};
 use kalque_core::shapes::{load_image_file_sized, render_ellipse, render_gradient, render_rounded_rect};
+use std::borrow::Cow;
 use std::sync::Arc;
-use kalque_core::text::{render_text_block, TextAlign};
+use kalque_core::text::{
+    format_font_catalog_for_agent, is_sfnt_extension, render_text_block_styled, TextAlign,
+};
 use kalque_core::{PsdTextLayerInfo, PsdTextStyleRun};
 use kalque_core::scene::composite_layer_list;
 use kalque_core::{
@@ -37,17 +40,17 @@ use std::path::{Path, PathBuf};
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/kalque_pipe.gbnf");
 
 /// Concise ~540-token reference embedded directly into `eval` MCP tool description (covers all 105 built-in functions & pipe operators).
-pub const SPEC_PIPE: &str = r##"Kalque-Pipe v0.9 (top-left, linear-premul RGBA, px; scalars/macros/patterns/layers persist):
+pub const SPEC_PIPE: &str = r##"Kalque-Pipe (top-left, linear-premul RGBA, px; scalars/macros/patterns/layers persist):
 Canvas/Math: canvas(w,h,bg="#0b1020",safe=48,ppi=300) global_light(angle=120,alt=30,visible=true) guide(pos,vertical=true) define_pattern("name",tile,w=,h=,id=) import_psd("f.psd|psb",resize_canvas=true) del("name") def f(a,b=1)=expr [e for i in range(n)] sin(x) cos(x) sqrt(x) abs(x) str(x)
 Sources/Paths: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) group([l1,l2],isolated=false) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) anchor("center") brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) line(p0,p1) spline(pts) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all",offset=0)
 PSD Adj/VMask: adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() adj_invert() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
 Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg)|rotate(deg) flip("x"|"y") move(dx,dy)|translate(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left")|above(...)|beside(...)|inside(ref,pad=20) named("id") opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") clip_to(base) clip_group(true) knockout("none"|"shallow"|"deep") color_tag("red") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) color_cut("#hex",tol=0.15) grow(px) shrink(px) border(px)
 PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=,pattern=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_pattern_overlay("pat",opacity=1,blend="normal",scale=100,angle=0,phase=(0,0)) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
 Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
-Topics (inspect): all ops blend color adj vmask select warp text mask group paint psd io fx (or pass op="<name>")"##;
+Topics (inspect): all ops fonts blend color adj vmask select warp text mask group paint psd io fx (or pass op="<name>")"##;
 
 /// Complete 105-operator machine-readable catalog returned by `inspect(topic="all")` / `inspect(topic="ops")`.
-pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe v0.9 Complete Operator Catalog (105 Built-Ins = 41 Top-Level Functions + 64 Pipe Operators)
+pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (105 Built-Ins = 41 Top-Level Functions + 64 Pipe Operators)
 
 [1] Canvas, Document, Pattern Registry & Math Helpers (12 functions)
 - canvas(w, h, bg="#0b1020", safe=48, ppi=300)
@@ -67,7 +70,7 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe v0.9 Complete Operator Catalo
 - rect(w, h, radius=0, fill="#ffffff", stroke=, sw=0)
 - ellipse(rx, ry=rx, fill="#ffffff")
 - gradient("linear"|"radial", w=, h=, from=(0,0), to=(w,h), stops=[(0,"#000"),(1,"#fff")])
-- text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right")
+- text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right", italic=false)
 - badge_pill("str", bg="#1e293b", fg="#f8fafc", stroke=, size=16, pad=(14,6))
 - anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"top_safe"|"bottom_safe")
 - brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)
@@ -186,7 +189,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "rect" => Some("rect(w, h, radius=0, fill=\"#ffffff\", stroke=, sw=0)"),
         "ellipse" => Some("ellipse(rx, ry=rx, fill=\"#ffffff\")"),
         "gradient" => Some("gradient(\"linear\"|\"radial\", w=, h=, from=(0,0), to=(w,h), stops=[(0,\"#000\"),(1,\"#fff\")])"),
-        "text" => Some("text(\"str\", font=\"cjk\", size=32, weight=700, color=\"#ffffff\", max_w=, line_h=1.2, align=\"left\"|\"center\"|\"right\")"),
+        "text" => Some("text(\"str\", font=\"cjk\"|\"cjk-serif\"|\"cjk-kai\"|\"sans\"|\"serif\"|\"mono\"|\"<family>\", size=32, weight=700, color=\"#ffffff\", max_w=, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false)"),
         "badge_pill" => Some("badge_pill(\"str\", bg=\"#1e293b\", fg=\"#f8fafc\", stroke=, size=16, pad=(14,6))"),
         "anchor" => Some("anchor(\"center\"|\"top_left_safe\"|\"top_right_safe\"|\"bottom_left_safe\"|\"bottom_right_safe\"|\"left_safe\"|\"right_safe\"|\"top_safe\"|\"bottom_safe\")"),
         "brush" => Some("brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)"),
@@ -276,28 +279,39 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     }
 }
 
-pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
+pub fn spec_topic(topic: &str) -> Result<Cow<'static, str>, String> {
     let key = topic.trim();
-    match key.to_ascii_lowercase().as_str() {
-        "all" | "ops" | "catalog" => Ok(SPEC_ALL_CATALOG),
-        "blend" => Ok("Blend topic (GIMP 2.10/3.0 parity):\n- RGB_LINEAR blend_space: normal (UNION), multiply, add, subtract, divide, darken, lighten (CLIP_TO_BACKDROP on layers).\n- RGB_PERCEPTUAL (sRGB) blend_space: screen, overlay, soft_light (Pegtop), hard_light, dodge, burn, diff, exclusion, grain_extract, grain_merge, vivid_light, pin_light, linear_light, linear_burn, hard_mix, hsv_hue, hsv_saturation, hsl_color, hsv_value.\n- CIE 1976 LAB (D50) blend_space: lch_hue, lch_chroma, lch_color, lch_lightness."),
-        "color" => Ok("Color topic (destructive per-layer grading; for non-destructive PSD adjustment layers see topic=\"adj\"):\n- `levels(black=0..255, gamma=0.1..5.0, white=0..255)`\n- `curves([(in,out),...])` (GIMP 4-neighbor spline in perceptual sRGB)\n- `color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))`\n- `hsl(h=-180..180, s=-1..1, l=-1..1)` | `temp(k=-100..100)` | `vignette(strength, radius)` | `grain(amount, seed)`."),
-        "adj" | "adjustments" => Ok("PSD Non-Destructive Adjustment Layers topic (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`nvrt`):\n- `adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=(b,g,w), g=, b=)`\n- `adj_curves(pts=[(0,0),(128,145),(255,255)], r=, g=, b=)`\n- `adj_hsl(h=0, s=0, l=0, colorize=false, reds=(dh,ds,dl), yellows=, greens=, cyans=, blues=, magentas=)`\n- `adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)`\n- `adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))`\n- `adj_exposure(exp=0.0, offset=0.0, gamma=1.0)` | `adj_photo_filter(color=\"#ec8a00\", density=0.25)` | `adj_black_white(...)` | `adj_invert()`\n- Scope with `| clip_to(base_layer)`, `| mask(m)`, `| vmask(...)`, or place inside `group([...], isolated=true)`."),
-        "vmask" | "vector" => Ok("Bezier Vector Masks (`vmsk`/`vsms`) & Compositing Flags topic:\n- Builders: `vmask_ellipse(cx, cy, rx, ry, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")`, `vmask_rect(x, y, w, h, radius=0, op=)`, `vmask_bezier([((ix,iy),(ax,ay),(ox,oy)), ...], closed=true, op=)`.\n- Attach to any raster, fill, shape, or adjustment layer: `layer | vmask([sp1, sp2], invert=false, even_odd=false)` (saved as 26-byte 8.24 fixed-point PSD `vmsk` records).\n- Advanced PSD compositing flags: `layer | clip_group(true|false)` (`clbl`), `layer | knockout(\"none\"|\"shallow\"|\"deep\")` (`knko`), `layer | color_tag(\"red\")` (`lclr`)."),
-        "text" => Ok("Text topic: text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\") | badge_pill(str, bg=, fg=, stroke=, size=16, pad=(14,6)). String concat: \"#\" + str(i)."),
-        "mask" => Ok("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Vector mask: `layer | vmask(vmask_rect(16, 16, 200, 120, radius=20))`\n3. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1)."),
-        "group" => Ok("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`."),
-        "paint" => Ok("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Tools: `stroke(...)`, `smudge(...)` (Accum_t = rate*Accum_{t-1} + (1-rate)*I_under), `heal(...)` / `heal_line(...)` (500-iter SOR Poisson Laplace), `clone(...)`, `dodge(...)`, `burn(...)`, `convolve(...)`, `erase(...)`."),
-        "psd" | "io" => Ok("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic (v0.9):\n- 64-Bit Large Document PSB (`version=2`, up to `300,000x300,000` px) & PSD (`version=1`) Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3`, `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Ptrn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`."),
-        "fx" | "styles" => Ok("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) & Patterns (`Patt` / `PtFl`) topic:\n- `define_pattern(\"name\", tile_layer, w=, h=, id=)` registers a `Patt` pattern; `pattern_fill(\"name\", scale=100, angle=0, phase=(0,0), align=true)` creates a non-destructive `PtFl` Pattern Fill layer.\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles.\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`, `fx_pattern_overlay(\"name\", opacity=, blend=, scale=, angle=, phase=)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(...)`, `fx_satin(...)`, plus `bake_styles()`."),
-        "select" => Ok("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` & `color_cut(\"#hex\", tol=0.15)` knock out background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`."),
-        "warp" => Ok("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3."),
+    let low = key.to_ascii_lowercase();
+    if low == "fonts" || low == "font" {
+        return Ok(Cow::Owned(format_font_catalog_for_agent(None)));
+    }
+    if let Some(flt) = key
+        .strip_prefix("fonts:")
+        .or_else(|| key.strip_prefix("font:"))
+        .or_else(|| key.strip_prefix("FONTS:"))
+    {
+        return Ok(Cow::Owned(format_font_catalog_for_agent(Some(flt))));
+    }
+    match low.as_str() {
+        "all" | "ops" | "catalog" => Ok(Cow::Borrowed(SPEC_ALL_CATALOG)),
+        "blend" => Ok(Cow::Borrowed("Blend topic (GIMP parity):\n- RGB_LINEAR blend_space: normal (UNION), multiply, add, subtract, divide, darken, lighten (CLIP_TO_BACKDROP on layers).\n- RGB_PERCEPTUAL (sRGB) blend_space: screen, overlay, soft_light (Pegtop), hard_light, dodge, burn, diff, exclusion, grain_extract, grain_merge, vivid_light, pin_light, linear_light, linear_burn, hard_mix, hsv_hue, hsv_saturation, hsl_color, hsv_value.\n- CIE 1976 LAB (D50) blend_space: lch_hue, lch_chroma, lch_color, lch_lightness.")),
+        "color" => Ok(Cow::Borrowed("Color topic (destructive per-layer grading; for non-destructive PSD adjustment layers see topic=\"adj\"):\n- `levels(black=0..255, gamma=0.1..5.0, white=0..255)`\n- `curves([(in,out),...])` (GIMP 4-neighbor spline in perceptual sRGB)\n- `color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))`\n- `hsl(h=-180..180, s=-1..1, l=-1..1)` | `temp(k=-100..100)` | `vignette(strength, radius)` | `grain(amount, seed)`.")),
+        "adj" | "adjustments" => Ok(Cow::Borrowed("PSD Non-Destructive Adjustment Layers topic (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`nvrt`):\n- `adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=(b,g,w), g=, b=)`\n- `adj_curves(pts=[(0,0),(128,145),(255,255)], r=, g=, b=)`\n- `adj_hsl(h=0, s=0, l=0, colorize=false, reds=(dh,ds,dl), yellows=, greens=, cyans=, blues=, magentas=)`\n- `adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)`\n- `adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))`\n- `adj_exposure(exp=0.0, offset=0.0, gamma=1.0)` | `adj_photo_filter(color=\"#ec8a00\", density=0.25)` | `adj_black_white(...)` | `adj_invert()`\n- Scope with `| clip_to(base_layer)`, `| mask(m)`, `| vmask(...)`, or place inside `group([...], isolated=true)`.")),
+        "vmask" | "vector" => Ok(Cow::Borrowed("Bezier Vector Masks (`vmsk`/`vsms`) & Compositing Flags topic:\n- Builders: `vmask_ellipse(cx, cy, rx, ry, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")`, `vmask_rect(x, y, w, h, radius=0, op=)`, `vmask_bezier([((ix,iy),(ax,ay),(ox,oy)), ...], closed=true, op=)`.\n- Attach to any raster, fill, shape, or adjustment layer: `layer | vmask([sp1, sp2], invert=false, even_odd=false)` (saved as 26-byte 8.24 fixed-point PSD `vmsk` records).\n- Advanced PSD compositing flags: `layer | clip_group(true|false)` (`clbl`), `layer | knockout(\"none\"|\"shallow\"|\"deep\")` (`knko`), `layer | color_tag(\"red\")` (`lclr`).")),
+        "text" => Ok(Cow::Borrowed("Text & GIMP Font Factory topic:\n- `text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false)`\n- `badge_pill(str, bg=, fg=, stroke=, size=16, pad=(14,6))` | String concat: `\"#\" + str(i)`.\n- Query system fonts via `inspect(topic=\"fonts\", filter=\"...\")` (or `kalque fonts [filter]`).\n- `font=` accepts: semantic aliases (`\"cjk\"`/`\"cjk-sans\"`, `\"cjk-serif\"`, `\"cjk-kai\"`, `\"sans\"`, `\"serif\"`, `\"mono\"`), English or localized family names (`\"Microsoft YaHei\"`, `\"微软雅黑\"`, `\"SimHei\"`, `\"Arial\"`), PostScript names, or `.ttf`/`.otf`/`.ttc` paths, with automatic per-glyph CJK fallback & synthetic bold/italic.")),
+        "mask" => Ok(Cow::Borrowed("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Vector mask: `layer | vmask(vmask_rect(16, 16, 200, 120, radius=20))`\n3. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1).")),
+        "group" => Ok(Cow::Borrowed("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`.")),
+        "paint" => Ok(Cow::Borrowed("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Tools: `stroke(...)`, `smudge(...)` (Accum_t = rate*Accum_{t-1} + (1-rate)*I_under), `heal(...)` / `heal_line(...)` (500-iter SOR Poisson Laplace), `clone(...)`, `dodge(...)`, `burn(...)`, `convolve(...)`, `erase(...)`.")),
+        "psd" | "io" => Ok(Cow::Borrowed("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic:\n- 64-Bit Large Document PSB (up to `300,000x300,000` px) & PSD Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3`, `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Ptrn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`.")),
+        "fx" | "styles" => Ok(Cow::Borrowed("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) & Patterns (`Patt` / `PtFl`) topic:\n- `define_pattern(\"name\", tile_layer, w=, h=, id=)` registers a `Patt` pattern; `pattern_fill(\"name\", scale=100, angle=0, phase=(0,0), align=true)` creates a non-destructive `PtFl` Pattern Fill layer.\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles.\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`, `fx_pattern_overlay(\"name\", opacity=, blend=, scale=, angle=, phase=)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(...)`, `fx_satin(...)`, plus `bake_styles()`.")),
+        "select" => Ok(Cow::Borrowed("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` & `color_cut(\"#hex\", tol=0.15)` knock out background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`.")),
+        "warp" => Ok(Cow::Borrowed("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3.")),
         other => {
             if let Some(sig) = op_usage_hint(other) {
-                Ok(sig)
+                Ok(Cow::Borrowed(sig))
             } else {
                 Err(format!(
-                    "Unknown spec topic or operator '{key}'. Available topics: all, ops, blend, color, adj, vmask, select, warp, text, mask, group, paint, psd, io, fx (or pass any of the 105 operator names)."
+                    "Unknown spec topic or operator '{key}'. Available topics: all, ops, fonts, blend, color, adj, vmask, select, warp, text, mask, group, paint, psd, io, fx (or pass any of the 105 operator names)."
                 ))
             }
         }
@@ -1875,15 +1889,22 @@ impl<'a> EvalEnv<'a> {
             }
             "text" => {
                 let raw_text = args.str_val(0, "text", "")?;
-                let font = args.str_val(1, "font", "cjk")?;
+                let mut font = args.str_val(1, "font", "cjk")?;
+                if !font.is_empty() && is_sfnt_extension(Path::new(&font)) && !Path::new(&font).is_absolute() {
+                    let candidate = self.base_dir.join(&font);
+                    if candidate.exists() {
+                        font = candidate.to_string_lossy().into_owned();
+                    }
+                }
                 let size = args.num(2, "size", 32.0)? as f32;
                 let weight = args.num(3, "weight", 600.0)? as u16;
                 let color = args.color(4, "color", Srgb8::WHITE.to_premul_linear())?;
                 let max_w = args.kw_only("max_w").map(val_as_f32).transpose()?;
                 let line_h = args.num(6, "line_h", 1.22)? as f32;
                 let align = TextAlign::parse(&args.str_val(7, "align", "left")?)?;
+                let italic = args.bool_val(8, "italic", false)?;
                 let lyr = build_editable_psd_text_layer(
-                    &raw_text, &font, size, weight, color, max_w, line_h, align,
+                    &raw_text, &font, size, weight, italic, color, max_w, line_h, align,
                 );
                 Ok(Val::LayerObj(Box::new(lyr)))
             }
@@ -2124,6 +2145,7 @@ impl<'a> EvalEnv<'a> {
                     "cjk",
                     size,
                     700,
+                    false,
                     fg,
                     None,
                     1.15,
@@ -3014,19 +3036,27 @@ fn resolve_postscript_font_name(raw_text: &str, requested_font: &str, bold: bool
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_editable_psd_text_layer(
     raw_text: &str,
     font: &str,
     size: f32,
     weight: u16,
+    italic: bool,
     color: PremulRgba,
     max_w: Option<f32>,
     line_h: f32,
     align: TextAlign,
 ) -> Layer {
-    let rendered = render_text_block(raw_text, font, size, weight, color, max_w, line_h, align);
+    let rendered = render_text_block_styled(
+        raw_text, font, size, weight, italic, color, max_w, line_h, align,
+    );
     let bold = weight >= 600;
-    let ps_font = resolve_postscript_font_name(raw_text, font, bold);
+    let ps_font = rendered
+        .resolved_psname
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| resolve_postscript_font_name(raw_text, font, bold));
     let surf_w = f64::from(rendered.surface.width.max(1));
     let surf_h = f64::from(rendered.surface.height.max(1));
     let ascent = f64::from(size) * 0.82;
@@ -3052,6 +3082,9 @@ fn build_editable_psd_text_layer(
         },
         rendered.surface,
     );
+    lyr.telemetry.resolved_font = rendered.resolved_font;
+    lyr.telemetry.font_fallback_note = rendered.fallback_note;
+    lyr.telemetry.missing_glyphs = rendered.missing_glyphs;
     let mut meta = PsdLayerMeta::default();
     meta.text_info = Some(PsdTextLayerInfo {
         transform: [1.0, 0.0, 0.0, 1.0, tx, ty],
@@ -3064,7 +3097,7 @@ fn build_editable_psd_text_layer(
             font_name: ps_font,
             font_size: size,
             bold,
-            italic: false,
+            italic,
             underline: false,
             strikethrough: false,
             fill_color: color,
@@ -3439,7 +3472,7 @@ cards = [make_card(i, labels[i], colors[i]) for i in range(3)]
 base_pill = rect(300, 70, radius=35, fill="#1e293b") | place(40, 260)
 stripe = rect(300, 35, fill="#38bdf8") | place(40, 260) | clip_to(base_pill)
 "##;
-        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.2 script failed");
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("macro/group script failed");
         assert_eq!(report.max_overflow_pct, 0.0);
         // 3 generated cards + base_pill + stripe = 5 visible layers
         assert_eq!(report.visible_layers, 5);
@@ -3501,10 +3534,10 @@ grade = adj_curves([(0, 0), (128, 150), (255, 255)])
 bal = adj_color_balance(shadows=(-0.2, 0.0, 0.25), highlights=(0.15, 0.05, -0.1))
 lvl = adj_levels(black=5, gamma=1.08, white=250)
 "##;
-        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.7 script failed");
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("adj/vmask script failed");
         assert_eq!(report.visible_layers, 5);
         let psd = kalque_core::encode_psd_bytes(&scene);
-        let doc = kalque_core::decode_psd_bytes(&psd, Path::new("v07_pipe.psd")).expect("decode v07_pipe.psd");
+        let doc = kalque_core::decode_psd_bytes(&psd, Path::new("adj_vmask_pipe.psd")).expect("decode adj_vmask_pipe.psd");
         assert_eq!(doc.layers.len(), 5);
         assert!(doc.layers[0].vector_mask.is_some());
         let flat = doc.composite_surface();
@@ -3516,7 +3549,7 @@ lvl = adj_levels(black=5, gamma=1.08, white=250)
       }
 
     #[test]
-    fn kalque_pipe_v08_channel_mixer_guides_ppi_and_clbl_roundtrip_work() {
+    fn kalque_pipe_channel_mixer_guides_ppi_and_clbl_roundtrip_work() {
         let mut scene = CanvasScene::new();
         let code = r##"
 canvas(240, 160, bg="#0f172a", safe=16, ppi=300)
@@ -3527,13 +3560,13 @@ accent = rect(80, 100, fill="#3b82f6") | place(110, 30) | blend("screen") | clip
 swap_rb = adj_channel_mixer(mono=false, r=(0, 0, 1, 0), g=(0, 1, 0, 0), b=(1, 0, 0, 0))
 exp_boost = adj_exposure(exp=0.15, offset=0.0, gamma=1.0)
 "##;
-        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.8 pipe script failed");
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("channel mixer pipe script failed");
         assert_eq!(report.visible_layers, 4);
         assert_eq!(scene.current.guides.len(), 2);
         assert!((scene.current.resolution_ppi.0 - 300.0).abs() < 0.01);
 
         let psd = kalque_core::encode_psd_bytes(&scene);
-        let doc = kalque_core::decode_psd_bytes(&psd, Path::new("v08_pipe.psd")).expect("decode v08_pipe.psd");
+        let doc = kalque_core::decode_psd_bytes(&psd, Path::new("mixr_pipe.psd")).expect("decode mixr_pipe.psd");
         assert!((doc.resolution.h_res_ppi - 300.0).abs() < 0.02);
         assert_eq!(doc.guides.len(), 2);
         assert_eq!(doc.layers[0].psd_meta.as_ref().unwrap().color_tag, 4);
@@ -3546,7 +3579,7 @@ exp_boost = adj_exposure(exp=0.15, offset=0.0, gamma=1.0)
     }
 
     #[test]
-    fn kalque_pipe_v09_patterns_ptfl_overlay_stroke_and_psb_roundtrip_work() {
+    fn kalque_pipe_patterns_ptfl_overlay_stroke_and_psb_roundtrip_work() {
         let mut scene = CanvasScene::new();
         let code = r##"
 canvas(240, 180, bg="#0b1020", safe=16, ppi=300)
@@ -3560,14 +3593,14 @@ define_pattern("NeonCheck", tile, w=16, h=16, id="a1b2c3d4-e5f6-4789-8abc-def012
 bg_pat = pattern_fill("NeonCheck", scale=100, angle=0, phase=(4, 4)) | vmask(vmask_rect(12, 12, 216, 156, radius=20))
 badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_overlay("NeonCheck", opacity=0.85, blend="normal", scale=150, angle=25) | fx_stroke(size=6, pos="outside", pattern="NeonCheck", pat_scale=100)
 "##;
-        let report = eval_script(&mut scene, code, Path::new("."), true).expect("v0.9 pipe script failed");
+        let report = eval_script(&mut scene, code, Path::new("."), true).expect("pattern pipe script failed");
         assert_eq!(report.visible_layers, 2);
         assert_eq!(scene.current.patterns.len(), 1);
         assert_eq!(scene.current.patterns[0].name, "NeonCheck");
 
         // Export to 64-bit PSB (`version = 2`) and re-decode!
         let (psb_bytes, _) = kalque_core::encode_scene_by_ext(&scene, "psb", false, 90).expect("export .psb");
-        let doc = kalque_core::decode_psd_bytes(&psb_bytes, Path::new("v09_pipe.psb")).expect("decode v09_pipe.psb");
+        let doc = kalque_core::decode_psd_bytes(&psb_bytes, Path::new("pattern_pipe.psb")).expect("decode pattern_pipe.psb");
         assert_eq!(doc.version, 2);
         assert_eq!(doc.patterns.len(), 1);
         assert_eq!(doc.layers.len(), 2);
@@ -3645,7 +3678,7 @@ badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_ov
         let code = r##"
 canvas(640, 400, bg="#0b1020", safe=20, ppi=300)
 hero_folder = group([
-    badge_pill("ENGINE v0.9", bg="#0ea5e933", fg="#e0f2fe", stroke="#38bdf8", size=16, pad=(14, 6))
+    badge_pill("PURE RUST ENGINE", bg="#0ea5e933", fg="#e0f2fe", stroke="#38bdf8", size=16, pad=(14, 6))
       | place(40, 32)
       | fx_outer_glow(blur=12, color="#38bdf866")
       | named("顶部胶囊徽章"),
@@ -3676,7 +3709,7 @@ hero_folder = group([
                             .as_ref()
                             .and_then(|m| m.text_info.as_ref())
                             .expect("badge_pill text child must carry TySh");
-                        assert_eq!(badge_ti.text, "ENGINE v0.9");
+                        assert_eq!(badge_ti.text, "PURE RUST ENGINE");
                         assert!(badge_ti.box_bounds.is_none());
                     }
                     other => panic!("Expected badge_pill to export as 2-layer Group, got {other:?}"),
@@ -3702,6 +3735,38 @@ hero_folder = group([
                 assert!((body_ti.line_height_mult - 1.42).abs() < 0.02);
             }
             other => panic!("Expected unbaked Group, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn gimp_font_factory_resolves_aliases_per_glyph_fallback_and_warns_on_unknown_font() {
+        let fonts_doc = spec_topic("fonts").expect("spec_topic('fonts')");
+        assert!(fonts_doc.contains("Semantic Aliases"));
+
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(520, 220, bg="#0b1020", safe=16)
+latin_cjk = text("GIMP FontFactory 混排回退", font="sans", size=28, weight=700, italic=true, color="#f8fafc") | place(24, 24) | named("混排层")
+missing_req = text("未知字体告警测试", font="NonExistentQuantumFont999", size=22, weight=400, color="#38bdf8") | place(24, 96) | named("回退层")
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), false).expect("font test script");
+        assert_eq!(report.visible_layers, 2);
+        assert!(
+            report.layers[0].font.is_some(),
+            "Expected resolved font name on LayerAudit"
+        );
+        // If host has at least one system font indexed, unknown font must emit `font_fallback(...)` warning!
+        if !kalque_core::text::get_available_fonts().is_empty() {
+            assert!(
+                report.warnings.iter().any(|w| w.contains("font_fallback(回退层:")),
+                "Expected font_fallback warning for NonExistentQuantumFont999, got {:?}",
+                report.warnings
+            );
+            assert!(
+                !report.warnings.iter().any(|w| w.contains("missing_glyphs(混排层")),
+                "Expected zero missing_glyphs on per-glyph CJK fallback, got {:?}",
+                report.warnings
+            );
         }
     }
 }

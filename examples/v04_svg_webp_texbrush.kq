@@ -1,4 +1,4 @@
-# Kalque v0.4.0 Showcase: W3C SVG Vector Import, Tangent-Following Custom Texture Brush, WebP & PackBits RLE PSD
+# Kalque Showcase: W3C SVG Vector Import, Tangent-Following Custom Texture Brush, WebP & PackBits RLE PSD
 canvas(1200, 675, bg="#070b14", safe=48)
 
 # 1. Atmospheric studio backdrop with wet smudge aurora & soft radial vignette
@@ -29,7 +29,7 @@ feature_card = group([
   | shadow(blur=32, dy=18)
 
 # 4. Left editorial typography stack (100% relational placement, WCAG AAA contrast)
-tag = badge_pill("KALQUE v0.4 · PURE RUST + WASM", size=15) | place(at=anchor("top_left_safe"), dy=28)
+tag = badge_pill("KALQUE · PURE RUST + WASM", size=15) | place(at=anchor("top_left_safe"), dy=28)
 hero_h1 = text("矢量与纹理笔刷，\n零依赖随处运行。", size=54, weight=700, color="#f8fafc", max_w=560) | below(tag, gap=24)
 hero_sub = text("原生接入 WebP 无损读写、W3C SVG 任意分辨率光栅化、切线跟随图像笔刷头与 Photoshop PackBits RLE 压缩。", size=20, color="#cbd5e1", max_w=540) | below(hero_h1, gap=20)
 

@@ -1,4 +1,4 @@
-# Kalque v0.5.0 Self-Contained Multi-Layer PSD Import & Non-Destructive Edit Showcase
+# Kalque Self-Contained Multi-Layer PSD Import & Non-Destructive Edit Showcase
 # Imports `examples/demo_card.psd` (containing nested `lsct` groups, `luni` UTF-16BE Chinese layer names & `clipping=1` masks)
 import_psd("demo_card.psd")
 
@@ -8,5 +8,5 @@ import_psd("demo_card.psd")
   | color_balance(highlights=(0.14, 0.05, -0.05), preserve_lum=true)
   | shadow(blur=28, dy=16)
 
-状态标签 = badge_pill("IMPORTED FROM .PSD · EDITED IN KALQUE v0.5", size=14, color="#34d399", bg="#064e3bcc")
+状态标签 = badge_pill("IMPORTED FROM .PSD · EDITED IN KALQUE", size=14, color="#34d399", bg="#064e3bcc")
   | below(副标题, gap=24)

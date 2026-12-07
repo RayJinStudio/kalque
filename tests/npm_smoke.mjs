@@ -3,16 +3,42 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { loadKalque } from "../lib/index.mjs";
 
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
 const tmpOut = new URL("./tmp_wasm_out/", import.meta.url);
 mkdirSync(tmpOut, { recursive: true });
 
 // 1. Direct WASM SDK smoke test (PSD Adjustment Layers `levl`/`curv`/`hue2`/`blnc` + `vmsk` Bezier Vector Mask + `lfx2` Styles!)
 const kalque = await loadKalque();
-assert.ok(kalque.spec().includes("Kalque-Pipe v0.9"));
+assert.ok(kalque.spec().includes("Kalque-Pipe"));
 assert.ok(kalque.spec("psd").includes("vmsk"));
+const hostFontCatalog = kalque.listFonts();
+assert.ok(hostFontCatalog.includes("Semantic Aliases"));
+
+// 1a. Verify GIMP FontFactory matching, per-glyph CJK fallback, and unknown-font warning in WASM
+const sessFont = kalque.createSession();
+const fontEvalSummary = sessFont.eval(`
+  canvas(480, 260, bg="#0b1020", safe=16)
+  混排层 = text("GIMP FontFactory 混排", font="sans", size=26, weight=700, italic=true, color="#f8fafc") | place(20, 24)
+  别名层 = text("衬线宋体语义测试", font="cjk-serif", size=22, weight=400, color="#e2e8f0") | place(20, 84)
+  回退层 = text("未知字体告警", font="NonExistentQuantumFont999", size=20, weight=400, color="#38bdf8") | place(20, 144)
+`, { strict: false });
+if (hostFontCatalog.includes("Indexed:")) {
+  assert.ok(fontEvalSummary.includes("font_fallback(回退层:"), `Expected font_fallback warning: ${fontEvalSummary}`);
+  assert.ok(!fontEvalSummary.includes("font_fallback(别名层:"), `Expected cjk-serif alias to resolve cleanly: ${fontEvalSummary}`);
+  assert.ok(!fontEvalSummary.includes("missing_glyphs"), `Expected clean per-glyph CJK fallback: ${fontEvalSummary}`);
+  const layerJson = JSON.parse(sessFont.inspect("混排层"));
+  assert.ok(typeof layerJson.font === "string" && layerJson.font.length > 0);
+}
+if (hostFontCatalog.includes("(楷体)")) {
+  const kaiSum = sessFont.eval('书法层 = text("古风楷体测试", font="楷体", size=24, weight=700) | place(20, 196)', { strict: false });
+  assert.ok(!kaiSum.includes("font_fallback(书法层:"), `Expected localized '楷体' to match KaiTi: ${kaiSum}`);
+  assert.equal(JSON.parse(sessFont.inspect("书法层")).font, "KaiTi");
+}
+sessFont.dispose();
 
 const svgStar = new TextEncoder().encode(
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
@@ -60,7 +86,7 @@ assert.equal(Buffer.from(psbBytes.slice(0, 4)).toString("ascii"), "8BPS");
 assert.equal(psbBytes[5], 2);
 sess.dispose();
 
-// 1c. Test v0.9 `define_pattern` + `pattern_fill` (`PtFl`) + `fx_pattern_overlay` -> `.psb` round-trip in WASM!
+// 1c. Test `define_pattern` + `pattern_fill` (`PtFl`) + `fx_pattern_overlay` -> `.psb` round-trip in WASM!
 const sessPat = kalque.createSession();
 const patSum = sessPat.eval(`
   canvas(240, 160, bg="#0b1020", safe=16)
@@ -71,18 +97,18 @@ const patSum = sessPat.eval(`
 `);
 assert.ok(patSum.includes("OVF=0.0%") && patSum.includes("pattern_overlay"), `Unexpected pattern summary: ${patSum}`);
 const patPsb = sessPat.exportBytes("psb");
-kalque.putAsset("pat_v09.psb", patPsb);
+kalque.putAsset("pat_roundtrip.psb", patPsb);
 sessPat.dispose();
 const sessPatReload = kalque.createSession();
-const patReloadSum = sessPatReload.eval('import_psd("pat_v09.psb")');
+const patReloadSum = sessPatReload.eval('import_psd("pat_roundtrip.psb")');
 assert.ok(patReloadSum.includes("背景格纹") && patReloadSum.includes("卡片"), `Expected reloaded PSB pattern layers: ${patReloadSum}`);
 sessPatReload.dispose();
 
 // 1b. Re-import `.psd` (preserving `curv` Adjustment Layer + `vmsk` Bezier donut + `lfx2` Styles + `luni` Unicode) in fresh WASM session!
-kalque.putAsset("roundtrip_v07.psd", psdBytes);
+kalque.putAsset("roundtrip_adj.psd", psdBytes);
 const sess2 = kalque.createSession();
 const importSummary = sess2.eval(`
-  import_psd("roundtrip_v07.psd")
+  import_psd("roundtrip_adj.psd")
   色相微调 = adj_hsl(h=25, s=0.15) | clip_to(矢量圆环)
 `);
 assert.ok(importSummary.includes("曲线调色") && importSummary.includes("adj:curv"), `Expected preserved curv layer: ${importSummary}`);
@@ -90,7 +116,26 @@ assert.ok(importSummary.includes("矢量圆环") && importSummary.includes("vmas
 assert.ok(importSummary.includes("adj:hue2"), `Expected appended hue2 layer: ${importSummary}`);
 sess2.dispose();
 
-// 2. Test `bin/kalque-mcp.mjs` over live stdio JSON-RPC
+// 2. Test `kalque mcp` (`bin/kalque.mjs mcp`) AND `bin/kalque-mcp.mjs` over live stdio JSON-RPC
+const mcpSubcmdProc = spawn(process.execPath, ["bin/kalque.mjs", "mcp"], { stdio: ["pipe", "pipe", "pipe"] });
+let subcmdStderr = "";
+mcpSubcmdProc.stderr.on("data", (c) => {
+  subcmdStderr += c.toString("utf-8");
+});
+const subcmdInit = await new Promise((resolvePromise, rejectPromise) => {
+  mcpSubcmdProc.on("exit", (code) => {
+    rejectPromise(new Error(`kalque mcp exited prematurely with code ${code}: ${subcmdStderr}`));
+  });
+  mcpSubcmdProc.stdout.once("data", (chunk) => {
+    resolvePromise(JSON.parse(chunk.toString("utf-8").trim().split("\n")[0]));
+  });
+  mcpSubcmdProc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+});
+assert.equal(subcmdInit.result.serverInfo.name, "kalque-mcp");
+assert.equal(subcmdInit.result.serverInfo.version, pkg.version);
+assert.equal(subcmdStderr, "");
+mcpSubcmdProc.stdin.end();
+
 const mcpProc = spawn(process.execPath, ["bin/kalque-mcp.mjs"], { stdio: ["pipe", "pipe", "inherit"] });
 const sendRpc = (obj) =>
   new Promise((resolvePromise) => {
@@ -106,15 +151,25 @@ const sendRpc = (obj) =>
   });
 
 const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
-assert.equal(initResp.result.serverInfo.version, "0.9.0");
+assert.equal(initResp.result.serverInfo.version, pkg.version);
 
 const listResp = await sendRpc({ jsonrpc: "2.0", id: 10, method: "tools/list", params: {} });
 const inspectTool = listResp.result.tools.find((t) => t.name === "inspect");
 assert.deepEqual(
   inspectTool.inputSchema.properties.topic.enum,
-  ["all", "ops", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"]
+  ["all", "ops", "fonts", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"]
 );
+assert.ok(inspectTool.inputSchema.properties.filter);
 assert.ok(inspectTool.inputSchema.properties.op);
+
+const fontsResp = await sendRpc({
+  jsonrpc: "2.0",
+  id: 13,
+  method: "tools/call",
+  params: { name: "inspect", arguments: { topic: "fonts", filter: "cjk|sans" } },
+});
+assert.equal(fontsResp.result.isError, false);
+assert.ok(fontsResp.result.content[0].text.includes("Semantic Aliases"));
 
 const catResp = await sendRpc({
   jsonrpc: "2.0",
@@ -134,7 +189,7 @@ const opResp = await sendRpc({
 assert.equal(opResp.result.isError, false);
 assert.ok(opResp.result.content[0].text.includes("knko"));
 
-const outWebpPath = new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url).pathname;
+const outWebpPath = fileURLToPath(new URL("./tmp_wasm_out/mcp_smoke.webp", import.meta.url));
 const evalResp = await sendRpc({
   jsonrpc: "2.0",
   id: 2,
@@ -142,7 +197,7 @@ const evalResp = await sendRpc({
   params: {
     name: "eval",
     arguments: {
-      code: 'canvas(320, 180, bg="#0f172a", safe=16)\nb = badge_pill("NPX MCP v0.8", size=16) | place(at=anchor("center")) | fx_outer_glow(blur=12, color="#38bdf8aa")',
+      code: 'canvas(320, 180, bg="#0f172a", safe=16)\nb = badge_pill("NPX MCP SMOKE", size=16) | place(at=anchor("center")) | fx_outer_glow(blur=12, color="#38bdf8aa")',
       out: [outWebpPath],
     },
   },

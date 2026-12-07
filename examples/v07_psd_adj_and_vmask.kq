@@ -1,4 +1,4 @@
-# Kalque v0.7.0 Showcase — Non-Destructive PSD Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`) & `vmsk` Bezier Vector Masks
+# Kalque Showcase — Non-Destructive PSD Adjustment Layers (`levl`/`curv`/`hue2`/`blnc`) & `vmsk` Bezier Vector Masks
 canvas(1200, 675, bg="#070c18", safe=48)
 global_light(angle=128, alt=36)
 
@@ -75,7 +75,7 @@ glow_right = gradient("radial", w=560, h=560, from=(280, 280), to=(555, 280), st
 ) | vmask(vmask_rect(660, 150, 460, 445, radius=24))
 
 # 5. Header Badge & High-Contrast Technical Typography
-顶部徽章 = badge_pill("KALQUE v0.7 · PSD ADJUSTMENT & VECTOR MASK", bg="#0f172aee", fg="#7dd3fc", size=17, pad=(20, 9))
+顶部徽章 = badge_pill("KALQUE · PSD ADJUSTMENT & VECTOR MASK", bg="#0f172aee", fg="#7dd3fc", size=17, pad=(20, 9))
   | place(at=anchor("top_left_safe"))
   | fx_outer_glow(blur=16, spread=0.18, color="#38bdf899", blend="screen")
   | fx_stroke(size=2, color="#38bdf8", pos="inside")

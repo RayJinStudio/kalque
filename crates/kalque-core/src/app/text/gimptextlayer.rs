@@ -1,7 +1,7 @@
 //! 1:1 port of GIMP `app/text/gimptextlayer.c`:
 //! `PsdTextStyleRun`, `PsdTextLayerInfo`, and 2x3 affine multi-run rich text layer rasterizer (`render_psd_text_layer`).
 
-use super::gimptextlayout::{render_text_block, TextAlign};
+use super::gimptextlayout::{render_text_block_styled, TextAlign};
 use crate::app::core::gimpbuffer::TileSurface;
 use crate::app::core::gimpdrawable_transform::perspective_warp;
 use crate::app::operations::layer_modes::{BlendMode, PremulRgba, Srgb8};
@@ -102,11 +102,12 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
         });
         let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
         let weight = if r.bold { 700 } else { 400 };
-        let mut out = render_text_block(
+        let mut out = render_text_block_styled(
             &info.text,
             &r.font_name,
             px_sz,
             weight,
+            r.italic,
             r.fill_color,
             max_box_w,
             info.line_height_mult.clamp(0.8, 4.0),
@@ -133,11 +134,12 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
             }
             let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
             let weight = if r.bold { 700 } else { 400 };
-            let mut piece = render_text_block(
+            let mut piece = render_text_block_styled(
                 &sub_text,
                 &r.font_name,
                 px_sz,
                 weight,
+                r.italic,
                 r.fill_color,
                 None,
                 1.25,
@@ -150,11 +152,12 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
             let tail: String = chars[cursor_char..].iter().collect();
             let r = info.runs.last().unwrap();
             let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
-            let piece = render_text_block(
+            let piece = render_text_block_styled(
                 &tail,
                 &r.font_name,
                 px_sz,
                 if r.bold { 700 } else { 400 },
+                r.italic,
                 r.fill_color,
                 None,
                 1.25,

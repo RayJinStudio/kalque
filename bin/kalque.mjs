@@ -8,24 +8,35 @@ import { performance } from "node:perf_hooks";
 import { loadKalque } from "../lib/index.mjs";
 
 const args = process.argv.slice(2);
-const kalque = await loadKalque();
 
 if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
   console.log(
     "kalque (WASM) — Pure-Rust headless 2D compositor & brush engine\n" +
       "Usage:\n" +
-      "  kalque spec [--topic blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n" +
+      "  kalque spec [--topic fonts|blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n" +
+      "  kalque fonts [filter]\n" +
       "  kalque eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|webp|psd|psb|svg|gbr] [script.kq]\n" +
-      "  kalque lint [--json] [script.kq]
-      kalque mcp"
+      "  kalque lint [--json] [script.kq]\n" +
+      "  kalque mcp"
   );
+  process.exit(0);
+}
+
+if (args[0] === "--version" || args[0] === "-V") {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
+  console.log(pkg.version);
   process.exit(0);
 }
 
 const cmd = args[0];
 if (cmd === "mcp") {
   await import("./kalque-mcp.mjs");
+} else if (cmd === "fonts") {
+  const kalque = await loadKalque();
+  console.log(kalque.listFonts(args[1] ?? null));
+  process.exit(0);
 } else if (cmd === "spec") {
+  const kalque = await loadKalque();
   if (args[1] === "--gbnf") {
     console.log(kalque.spec(null, true));
   } else if (args[1] === "--topic" && args[2]) {
@@ -34,9 +45,8 @@ if (cmd === "mcp") {
     console.log(kalque.spec(null, false));
   }
   process.exit(0);
-}
-
-if (cmd === "eval" || cmd === "lint") {
+} else if (cmd === "eval" || cmd === "lint") {
+  const kalque = await loadKalque();
   let strict = false;
   let annotate = false;
   let json = false;

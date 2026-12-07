@@ -20,6 +20,7 @@ export interface KalqueSession {
 export interface KalqueEngine {
   putAsset(name: string, dataBytes: Uint8Array): void;
   spec(topic?: string | null, gbnf?: boolean): string;
+  listFonts(filter?: string | null): string;
   createSession(): KalqueSession;
 }
 

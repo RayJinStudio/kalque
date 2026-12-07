@@ -1,4 +1,4 @@
-# Kalque v0.6.0 Showcase — Non-Destructive Photoshop Layer Styles (`lfx2` + `iOpa` + `*Multi`)
+# Kalque Showcase — Non-Destructive Photoshop Layer Styles (`lfx2` + `iOpa` + `*Multi`)
 canvas(1200, 675, bg="#070b16", safe=48)
 global_light(angle=125, alt=35)
 
@@ -36,7 +36,7 @@ orb_pink = gradient("radial", w=500, h=500, from=(250, 250), to=(495, 250), stop
   | fx_shadow(blur=44, dist=30, angle=90, spread=0.0, color="#0ea5e930", blend="normal")
 
 # 4. Top-left Pill Badge with Outer Glow + Inside Stroke
-版本徽章 = badge_pill("KALQUE v0.6 · PSD LAYER STYLES", bg="#0f172aee", fg="#7dd3fc", size=17, pad=(20, 9))
+版本徽章 = badge_pill("KALQUE · PSD LAYER STYLES", bg="#0f172aee", fg="#7dd3fc", size=17, pad=(20, 9))
   | place(at=anchor("top_left_safe"))
   | fx_outer_glow(blur=16, spread=0.18, color="#38bdf899", blend="screen")
   | fx_stroke(size=2, color="#38bdf8", pos="inside")

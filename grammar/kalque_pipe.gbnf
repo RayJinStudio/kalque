@@ -1,4 +1,4 @@
-# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Kalque-Pipe v0.9
+# Formal GBNF (llama.cpp / XGrammar / vLLM) Constrained-Decoding Grammar for Kalque-Pipe
 # Guarantees 0% syntax errors under grammar-constrained LLM generation.
 
 root           ::= ws-nl (stmt (nl stmt)*)? ws-nl

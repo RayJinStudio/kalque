@@ -1,4 +1,4 @@
-//! `kalque-mcp` v0.2: Zero-tokio synchronous stdio JSON-RPC 2.0 MCP server (< 850 tokens across 4 tools).
+//! `kalque-mcp`: Zero-tokio synchronous stdio JSON-RPC 2.0 MCP server.
 
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -35,7 +35,7 @@ fn tools_schema() -> Value {
     json!([
         {
             "name": "eval",
-            "description": format!("Run Kalque-Pipe v0.9 (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.psb/.svg + inline image).\n{SPEC_PIPE}"),
+            "description": format!("Run Kalque-Pipe (strict=true auto-rolls back; 6 lints; out[] exports .png/.jpg/.webp/.psd/.psb/.svg + inline image).\n{SPEC_PIPE}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -56,9 +56,10 @@ fn tools_schema() -> Value {
                 "properties": {
                     "topic": {
                         "type": "string",
-                        "enum": ["all", "ops", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
-                        "description": "Pass 'all' for full 105-operator catalog, or a domain topic."
+                        "enum": ["all", "ops", "fonts", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
+                        "description": "Pass 'all' for full 105-operator catalog, 'fonts' for available system fonts, or a domain topic."
                     },
+                    "filter": { "type": "string", "description": "Optional substring or |-separated filter when topic='fonts' (e.g. 'cjk', 'serif', 'kai|song')." },
                     "op": { "type": "string", "description": "Exact signature lookup for any single operator (e.g. 'fx_stroke', 'adj_curves')." },
                     "layer": { "type": "string" },
                     "lint": { "type": "boolean" }
@@ -79,7 +80,7 @@ fn tools_schema() -> Value {
         },
         {
             "name": "export",
-            "description": "Export scene to .png, .jpg/.jpeg, .webp, layered .psd (v1) / 64-bit .psb (v2), .gbr, or .svg.",
+            "description": "Export scene to .png, .jpg/.jpeg, .webp, layered .psd / 64-bit .psb, .gbr, or .svg.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -137,13 +138,19 @@ fn handle_tool_call(session: &mut EvalSession, name: &str, args: &Value) -> Valu
         "inspect" => {
             if let Some(op) = args.get("op").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                 return match spec_topic(op) {
-                    Ok(doc) => mcp_ok(doc, &[]),
+                    Ok(doc) => mcp_ok(&doc, &[]),
                     Err(e) => mcp_err(&e),
                 };
             }
             if let Some(topic) = args.get("topic").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                return match spec_topic(topic) {
-                    Ok(doc) => mcp_ok(doc, &[]),
+                let flt = args.get("filter").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let query = if topic.eq_ignore_ascii_case("fonts") && flt.is_some() {
+                    format!("fonts:{}", flt.unwrap_or_default())
+                } else {
+                    topic.to_string()
+                };
+                return match spec_topic(&query) {
+                    Ok(doc) => mcp_ok(&doc, &[]),
                     Err(e) => mcp_err(&e),
                 };
             }

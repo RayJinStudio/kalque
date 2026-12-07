@@ -1,4 +1,4 @@
-//! `kalque` v0.2: Command-line interface for headless evaluation, visual linting, JPEG/PNG/PSD/SVG export & spec output.
+//! `kalque`: Command-line interface for headless evaluation, visual linting, JPEG/PNG/WebP/PSD/PSB/SVG export & spec output.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -13,8 +13,17 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::SUCCESS;
     }
+    if args[0] == "--version" || args[0] == "-V" {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
 
     match args[0].as_str() {
+        "fonts" => {
+            let filter = args.get(1).map(String::as_str);
+            println!("{}", kalque_core::text::format_font_catalog_for_agent(filter));
+            ExitCode::SUCCESS
+        }
         "spec" => {
             if args.len() >= 2 && args[1] == "--gbnf" {
                 println!("{SPEC_PIPE_GBNF}");
@@ -130,11 +139,11 @@ fn main() -> ExitCode {
 
 fn print_usage() {
     println!(
-        "kalque {} — Pure-Rust headless 2D compositor & brush/smudge engine for AI agents\n\
+        "kalque — Pure-Rust headless 2D compositor & brush/smudge engine for AI agents\n\
          Usage:\n  \
-           kalque spec [--topic blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n  \
+           kalque spec [--topic fonts|blend|color|select|warp|text|mask|group|paint|psd | --gbnf]\n  \
+           kalque fonts [filter]\n  \
            kalque eval [--strict] [--annotate] [--quality 90] [--json] [--out out.png|jpg|webp|psd|psb|svg|gbr] [script.kq]\n  \
-           kalque lint [--json] [script.kq]",
-        env!("CARGO_PKG_VERSION")
+           kalque lint [--json] [script.kq]"
     );
 }

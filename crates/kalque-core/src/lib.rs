@@ -1,4 +1,4 @@
-//! `kalque-core` v0.9.0: Pure-Rust 1:1 GIMP-Structured Compositor & PSD/PSB Engine.
+//! `kalque-core`: Pure-Rust 1:1 GIMP-Structured Compositor & PSD/PSB Engine.
 //!
 //! Organized 1:1 following GNOME GIMP's C source tree so developers familiar with GIMP can navigate immediately:
 //! - [`app::core`] (`gimpbuffer`, `gimpimage`, `gimplayer`, `gimpprojection`, `gimpbezierdesc`, `gimpbrush`, `gimppattern`,
@@ -7,7 +7,7 @@
 //!   `gimpoperationlevels`, `gimpoperationcurves`, `gimpoperationhuesaturation`, `gimpoperationcolorbalance`,
 //!   `gimpoperationpointfilter`, `gimpoperationdistance`)
 //! - [`app::paint`] (`gimppaintcore_stroke`, `gimpbrushcore`, `gimpsmudge`, `gimpheal`, `gimpdodgeburn`)
-//! - [`app::text`] (`gimptextlayout`, `gimptextlayer`)
+//! - [`app::text`] (`gimpfont`, `gimpfontfactory`, `gimptextlayout`, `gimptextlayer`)
 //! - [`plug_ins::file_psd`] (`psd`, `psd_util`, `psd_image_res_load`, `psd_thumb_load`, `psd_layer_res_load`,
 //!   `psd_layer_res_patt`, `psd_layer_res_text`, `psd_layer_res_smart`, `psd_layer_res_lrfx`, `psd_lfx2_load`,
 //!   `psd_lfx2_save`, `psd_layer_styles_render`, `psd_load`, `psd_channel_load`, `psd_export`)
@@ -57,6 +57,8 @@ pub mod shapes {
     };
 }
 pub mod text {
+    pub use crate::app::text::gimpfont::*;
+    pub use crate::app::text::gimpfontfactory::*;
     pub use crate::app::text::gimptextlayout::*;
 }
 pub mod lint {
@@ -67,6 +69,7 @@ pub mod vfs {
         read_asset_bytes, vfs_clear_assets, vfs_get_default_font, vfs_put_asset,
         vfs_set_default_font,
     };
+    pub use crate::app::text::gimpfontfactory::{vfs_clear_font_catalog, vfs_set_font_catalog};
 }
 pub mod export {
     pub use crate::plug_ins::common::file_png_jpg_webp_svg::*;

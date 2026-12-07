@@ -1,4 +1,4 @@
-# Kalque v0.3 Showcase: Green-Screen Chroma Key + 4-Point Perspective Mockup + Liquify Warp + Color Balance
+# Kalque Showcase: Green-Screen Chroma Key + 4-Point Perspective Mockup + Liquify Warp + Color Balance
 canvas(1200, 680, bg="#070b14", safe=48)
 
 # 1. Cinematic Studio Backdrop with Radial Gradient, Liquify Swirl/Push & Film Grain
@@ -36,7 +36,7 @@ cutout_orb = open("greenscreen_orb.jpg")
   | shadow(blur=26, dx=0, dy=16, color="#000000aa")
 
 # 4. Left-Column Editorial Typography Stack
-tag = badge_pill("KALQUE v0.3 · SELECTION + PERSPECTIVE + LIQUIFY", bg="#38bdf822", fg="#38bdf8", stroke="#38bdf8", size=15, pad=(16, 7))
+tag = badge_pill("KALQUE · SELECTION + PERSPECTIVE + LIQUIFY", bg="#38bdf822", fg="#38bdf8", stroke="#38bdf8", size=15, pad=(16, 7))
   | place(at=anchor("top_left_safe"), dx=0, dy=36)
 
 title = text("智能抠图与透视贴图，\n一步合成三维样机。", font="cjk", size=50, weight=700, color="#f8fafc", max_w=520, line_h=1.22)
