@@ -1,21 +1,33 @@
-# Kalque
+<div align="center">
+  <h1 align="center">
+    <img src="doc/logo.png" alt="Kalque Logo" width="42" align="absmiddle" />&nbsp;Kalque
+  </h1>
 
-<p align="center">
-  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
-</p>
+  <p>
+    <strong>Pure-Rust Headless 2D Layer Compositing Engine for AI Agents &amp; Programmatic Graphics Workflows</strong>
+  </p>
 
-<p align="center">
-  <strong>Pure-Rust Headless 2D Layer Compositing Engine for AI Agents &amp; Programmatic Graphics Workflows</strong>
-</p>
+  <p>
+    <a href="#showcase-demos">Showcase Demos</a> &nbsp;•&nbsp;
+    <a href="#features--capabilities">Features</a> &nbsp;•&nbsp;
+    <a href="#kalque-pipe-kq-operator-overview">Kalque-Pipe DSL</a> &nbsp;•&nbsp;
+    <a href="#installation--usage">Quick Start &amp; MCP</a> &nbsp;•&nbsp;
+    <a href="SKILL.md">Agent Skill</a>
+  </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
-  <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
-  <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
-  <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
-  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
-</p>
+  <p>
+    <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
+    <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
+    <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
+    <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
+    <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
+  </p>
+</div>
 
 ---
 
@@ -57,7 +69,7 @@ Connected via the Kalque MCP server, an AI agent inspects the reference illustra
 | <img src="doc/chiikawa_orign.jpg" alt="Original Chiikawa Reference" width="420" /> | <img src="doc/chiikawa_draw.png" alt="Kalque Oil Painting Output" width="420" /> |
 
 <p align="center">
-  <img src="doc/chiikawa_timelapse.gif" alt="Stroke-by-Stroke Painting Timelapse" width="720" />
+  <img src="doc/chiikawa_timelapse.gif" alt="Stroke-by-Stroke Painting Timelapse" width="290" />
   <br />
   🎬 <a href="doc/chiikawa_timelapse.mp4"><strong>Watch Stroke-by-Stroke Painting Timelapse (MP4)</strong></a>
 </p>
@@ -71,13 +83,11 @@ Connected via the Kalque MCP server, an AI agent inspects the reference illustra
 
 Kalque authors a complete product poster organized into semantic layer groups (`lsct`) with color tags, live-editable Adobe `TySh` text layers, non-destructive `lfx2` layer styles (bevel & emboss, inner/outer glows, gradient strokes, drop shadows), `vmsk` Bézier vector masks, and tiled `PtFl` background patterns. Designers can open the exported `.psd` directly to edit copy, adjust typography, or tweak individual layer effects by hand.
 
-<p align="center">
-  <img src="doc/poster.png" alt="Kalque Structured Promotional Poster" width="760" />
-</p>
+| Structured Poster Output (`doc/poster.png`) | Layer-by-Layer Construction (`doc/poster_timelapse.gif`) |
+| :---: | :---: |
+| <img src="doc/poster.png" alt="Kalque Structured Promotional Poster" width="390" /> | <img src="doc/poster_timelapse.gif" alt="Layer-by-Layer Construction Timelapse" width="293" /> |
 
 <p align="center">
-  <img src="doc/poster_timelapse.gif" alt="Layer-by-Layer Construction Timelapse" width="720" />
-  <br />
   🎬 <a href="doc/poster_timelapse.mp4"><strong>Watch Layer-by-Layer Construction Timelapse (MP4)</strong></a>
 </p>
 
