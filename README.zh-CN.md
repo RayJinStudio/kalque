@@ -56,7 +56,7 @@
 | <img src="doc/chiikawa_orign.jpg" alt="Chiikawa 原始参考图" width="420" /> | <img src="doc/chiikawa_draw.png" alt="Kalque 油画风格复刻结果" width="420" /> |
 
 <p align="center">
-  <video src="doc/chiikawa_timelapse.mp4" controls muted loop width="720"></video>
+  <img src="doc/chiikawa_timelapse.gif" alt="Chiikawa 逐笔绘制延时动图" width="720" />
   <br />
   🎬 <a href="doc/chiikawa_timelapse.mp4"><strong>点击观看逐笔绘制延时视频（MP4）</strong></a>
 </p>
@@ -74,7 +74,7 @@
 </p>
 
 <p align="center">
-  <video src="doc/poster_timelapse.mp4" controls muted loop width="720"></video>
+  <img src="doc/poster_timelapse.gif" alt="Kalque 海报分层构建延时动图" width="720" />
   <br />
   🎬 <a href="doc/poster_timelapse.mp4"><strong>点击观看海报分层构建延时视频（MP4）</strong></a>
 </p>

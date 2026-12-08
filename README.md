@@ -57,7 +57,7 @@ Connected via the Kalque MCP server, an AI agent inspects the reference illustra
 | <img src="doc/chiikawa_orign.jpg" alt="Original Chiikawa Reference" width="420" /> | <img src="doc/chiikawa_draw.png" alt="Kalque Oil Painting Output" width="420" /> |
 
 <p align="center">
-  <video src="doc/chiikawa_timelapse.mp4" controls muted loop width="720"></video>
+  <img src="doc/chiikawa_timelapse.gif" alt="Stroke-by-Stroke Painting Timelapse" width="720" />
   <br />
   🎬 <a href="doc/chiikawa_timelapse.mp4"><strong>Watch Stroke-by-Stroke Painting Timelapse (MP4)</strong></a>
 </p>
@@ -76,7 +76,7 @@ Kalque authors a complete product poster organized into semantic layer groups (`
 </p>
 
 <p align="center">
-  <video src="doc/poster_timelapse.mp4" controls muted loop width="720"></video>
+  <img src="doc/poster_timelapse.gif" alt="Layer-by-Layer Construction Timelapse" width="720" />
   <br />
   🎬 <a href="doc/poster_timelapse.mp4"><strong>Watch Layer-by-Layer Construction Timelapse (MP4)</strong></a>
 </p>
