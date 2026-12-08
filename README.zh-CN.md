@@ -1,21 +1,33 @@
-# Kalque
+<div align="center">
+  <h1 align="center">
+    <img src="doc/logo.png" alt="Kalque Logo" width="42" align="absmiddle" />&nbsp;Kalque
+  </h1>
 
-<p align="center">
-  <a href="README.md">English</a> | <strong>简体中文</strong>
-</p>
+  <p>
+    <strong>面向 AI Agent 与程序化图形工作流的纯 Rust 无头 2D 图层合成引擎</strong>
+  </p>
 
-<p align="center">
-  <strong>面向 AI Agent 与程序化图形工作流的纯 Rust 无头 2D 图层合成引擎</strong>
-</p>
+  <p>
+    <a href="#演示案例demos">演示案例</a> &nbsp;•&nbsp;
+    <a href="#具体功能与技术特性">核心特性</a> &nbsp;•&nbsp;
+    <a href="#kalque-pipekq算子简介">Kalque-Pipe 语法</a> &nbsp;•&nbsp;
+    <a href="#安装与使用方式">快速上手 &amp; MCP</a> &nbsp;•&nbsp;
+    <a href="SKILL.md">Agent Skill</a>
+  </p>
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
-  <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
-  <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
-  <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
-  <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
-  <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
-</p>
+  <p>
+    <a href="README.md">English</a> | <strong>简体中文</strong>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
+    <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
+    <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
+    <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
+    <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
+  </p>
+</div>
 
 ---
 
@@ -56,7 +68,7 @@
 | <img src="doc/chiikawa_orign.jpg" alt="Chiikawa 原始参考图" width="420" /> | <img src="doc/chiikawa_draw.png" alt="Kalque 油画风格复刻结果" width="420" /> |
 
 <p align="center">
-  <img src="doc/chiikawa_timelapse.gif" alt="Chiikawa 逐笔绘制延时动图" width="720" />
+  <img src="doc/chiikawa_timelapse.gif" alt="Chiikawa 逐笔绘制延时动图" width="290" />
   <br />
   🎬 <a href="doc/chiikawa_timelapse.mp4"><strong>点击观看逐笔绘制延时视频（MP4）</strong></a>
 </p>
@@ -69,13 +81,11 @@
 
 使用 Kalque 从零构建整张产品宣传海报：按视觉模块合理划分嵌套图层组（`lsct`）与颜色标签，所有中英文标题与正文均导出为原生可编辑的 Adobe `TySh` 文本层，卡片高光、斜面浮雕、内外发光、渐变描边与投影均采用非破坏性 `lfx2` 图层样式配合 `vmsk` 矢量蒙版及 `PtFl` 图案填充生成。设计师直接打开导出的源文件即可自由改字、移动组件或微调光影参数。
 
-<p align="center">
-  <img src="doc/poster.png" alt="Kalque 软件宣传海报设计" width="760" />
-</p>
+| 结构化宣传海报成品 (`doc/poster.png`) | 图层逐层构建过程 (`doc/poster_timelapse.gif`) |
+| :---: | :---: |
+| <img src="doc/poster.png" alt="Kalque 软件宣传海报设计" width="390" /> | <img src="doc/poster_timelapse.gif" alt="Kalque 海报分层构建延时动图" width="293" /> |
 
 <p align="center">
-  <img src="doc/poster_timelapse.gif" alt="Kalque 海报分层构建延时动图" width="720" />
-  <br />
   🎬 <a href="doc/poster_timelapse.mp4"><strong>点击观看海报分层构建延时视频（MP4）</strong></a>
 </p>
 
