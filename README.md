@@ -117,13 +117,14 @@ To make `kalque-core` immediately navigable for graphics engineers and GNOME GIM
 | `app/core/gimpbezierdesc.c`, `gimpscanconvert.c` | `app/core/gimpbezierdesc.rs` | Cubic Bézier subpaths, boolean Pathfinder ops & 8× sub-pixel AA scanline rasterizer |
 | `app/core/gimpbrush*.c` | `app/core/gimpbrush.rs` | GIMP `.gbr` grayscale & RGBA brush codec |
 | `app/core/gimppattern.c` | `app/core/gimppattern.rs` | `PatternBitmap`, `PsdPattern`, `PsdPatternFillSpec` & periodic bilinear/MIP sampler |
-| `app/core/gimpchannel-select.c` | `app/core/gimpchannel_select.rs` | Magic Wand, Select by Color, YCbCr Chroma Key & morphological Grow/Shrink |
+| `app/core/gimpchannel-select.c`, `gimplineart.c` | `app/core/gimpchannel_select.rs`, `gimplineart.rs` | Magic Wand, Select by Color, YCbCr Chroma Key, Smart Line-Art Gap-Closing Fill & Grow/Shrink |
+| `app/core/gimpdynamics*.c`, `gimpimage-convert-indexed.c` | `app/core/gimpdynamics.rs`, `gimpimage_convert_indexed.rs` | Paint Dynamics mapping matrix, CIE Lab Median-Cut palette quantization & Floyd-Steinberg/Bayer dithering |
 | `app/core/gimpdrawable-*.c` | `app/core/gimpdrawable_fill.rs`, `_transform.rs`, `_filters.rs` | Analytic SDF shapes, gradients, 8-DOF perspective, Liquify warp, Lanczos-3 & spatial filters |
 | `app/core/gimpimagefile.c` | `app/core/gimpimagefile.rs` | In-memory WASM VFS + auto-detecting PNG / JPEG / WebP / SVG / GBR / PSD / PSB loader |
 | `app/operations/layer-modes/*.c` | `app/operations/layer_modes/*.rs` | `RGB_LINEAR`, `RGB_PERCEPTUAL` & `CIE LAB` blend spaces, Porter-Duff & Soft Light kernels |
-| `app/operations/gimpoperation*.c` | `app/operations/gimpoperation*.rs` | Levels, Curves, Hue-Saturation, Color Balance, Channel Mixer, Exposure, Photo Filter & 2D EDT |
-| `app/paint/*.c` | `app/paint/*.rs` | Stroke resampling, symmetry, texture brushes, wet smudge, SOR Poisson heal, clone & dodge/burn |
-| `app/text/*.c` | `app/text/gimptextlayout.rs`, `gimptextlayer.rs` | TrueType/OpenType CJK/Latin shaping (`ab_glyph`), `badge_pill` & `TySh` affine rich text |
+| `app/operations/gimpoperation*.c` | `app/operations/gimpoperation*.rs` | Levels, Curves, HSL, Color Balance, Channel Mixer, Exposure, Threshold, Posterize, Offset, Displace, Procedural Noise, Median & 2D EDT |
+| `app/paint/*.c` | `app/paint/*.rs` | Stroke resampling, tiling/Mandala symmetry, 1-bit pixel-art Pencil, texture brushes, wet smudge, SOR Poisson heal, clone & dodge/burn |
+| `app/text/*.c` | `app/text/gimptextlayout.rs`, `gimptextlayer.rs`, `gimptext_path.rs` | TrueType/OpenType CJK/Latin shaping, inline multi-style `span`s, `letter_spacing`, vertical CJK, text-on-path & `TySh` rich text |
 | `plug-ins/common/file-*.c` | `plug_ins/common/file_png_jpg_webp_svg.rs` | Lossless PNG / WebP, JPEG, SVG layout blueprint & extension export router |
 | `plug-ins/file-psd/*.c` | `plug_ins/file_psd/*.rs` | Full Section 1–5 PSD & 64-bit PSB parser, `lfx2`/`TySh`/`vmsk`/`Patt`/`SoLd` codecs & RLE exporter |
 
@@ -156,17 +157,17 @@ headline = text("Layer-Native Graphics\nfor AI Agents", size=52, weight=700, col
   | named("hero_title")
 ```
 
-### Built-In Operator Summary (105 Operators = 41 Functions + 64 Pipe `|` Ops)
+### Built-In Operator Summary (120 Operators = 46 Functions + 74 Pipe `|` Ops)
 
 | Domain | Representative Operators | Purpose |
 | :--- | :--- | :--- |
 | **1. Canvas, Document & Math** | `canvas`, `global_light`, `guide`, `define_pattern`, `import_psd`, `del`, `range`, `sin`, `cos`, `sqrt`, `abs`, `str` | Initialize document dimensions/PPI/safe margins, register patterns, import `.psd`/`.psb`, and compute procedural coordinates |
-| **2. Sources, Shapes, Text & Paths** | `open`, `layer`, `pattern_fill`, `group`, `rect`, `ellipse`, `gradient`, `text`, `badge_pill`, `anchor`, `brush`, `brush_tex`, `line`, `spline`, `bezier`, `arc`, `along_alpha` | Load assets, construct analytic shapes/gradients, shape CJK/Latin text, organize layer folders, and build stroke/brush paths |
+| **2. Sources, Shapes, Rich Text & Paths** | `open`, `layer`, `noise_layer`, `pattern_fill`, `group`, `rect`, `ellipse`, `gradient`, `text`, `span`, `rich_text`, `text_path`, `badge_pill`, `anchor`, `brush`, `brush_tex`, `dynamics`, `line`, `spline`, `bezier`, `arc`, `along_alpha` | Load assets, generate procedural noise, shape multi-span/vertical/curved CJK & Latin text, configure brush dynamics, and build paths |
 | **3. Non-Destructive PSD Adjustments & Vector Masks** | `adj_levels`, `adj_curves`, `adj_hsl`, `adj_color_balance`, `adj_channel_mixer`, `adj_exposure`, `adj_photo_filter`, `adj_black_white`, `adj_invert`, `vmask_ellipse`, `vmask_rect`, `vmask_bezier` | Create live Photoshop adjustment layers and boolean cubic Bézier vector mask subpaths |
-| **4. Layout, Transform & Compositing (`\|`)** | `move`/`translate`, `place`, `below`, `above`, `beside`, `inside`, `fit`, `resize`, `crop`, `flip`, `rot`/`rotate`, `perspective`, `warp`, `named`, `opacity`, `fill_opacity`, `blend`, `clip_to`, `clip_group`, `knockout`, `color_tag` | Relational layout without manual coordinate math, 8-DOF perspective & Liquify warp, blend modes, clipping chains, and knockout |
-| **5. Selection, Matting & Masks (`\|`)** | `chroma_key`, `magic_wand`, `wand_cut`, `select_color`, `color_cut`, `grow`, `shrink`, `border`, `mask`, `vmask` | Green-screen extraction with despill, flood/color cutouts, morphological fringe cleanup, alpha masks, and vector masks |
+| **4. Layout, Transform & Compositing (`\|`)** | `move`/`translate`, `place`, `below`, `above`, `beside`, `inside`, `fit`, `resize`, `crop`, `flip`, `rot`/`rotate`, `perspective`, `on_path`, `warp`, `named`, `opacity`, `fill_opacity`, `blend`, `clip_to`, `clip_group`, `knockout`, `color_tag` | Relational layout without manual coordinate math, 8-DOF perspective, curved path placement, Liquify warp, blend modes, and knockout |
+| **5. Selection, Line-Art Fill, Matting & Masks (`\|`)** | `lineart_fill`, `chroma_key`, `magic_wand`, `wand_cut`, `select_color`, `color_cut`, `grow`, `shrink`, `border`, `mask`, `vmask` | Smart gap-closing line-art bucket fill, green-screen extraction, flood/color cutouts, morphological cleanup, and vector masks |
 | **6. PSD Layer Styles `lfx2` (`\|`)** | `fx_shadow`, `fx_inner_shadow`, `fx_outer_glow`, `fx_inner_glow`, `fx_stroke`, `fx_color_overlay`, `fx_grad_overlay`, `fx_pattern_overlay`, `fx_bevel`, `fx_satin`, `bake_styles` | Attach non-destructive, editable Photoshop layer effects (or rasterize on demand with `bake_styles()`) |
-| **7. Pixel Grading & Paint Engine (`\|`)** | `levels`, `curves`, `color_balance`, `hsl`, `temp`, `vignette`, `grain`, `blur`, `sharpen`, `shadow`, `stroke_out`, `stroke`, `smudge`, `heal`, `heal_line`, `clone`, `dodge`, `burn`, `convolve`, `erase` | Direct pixel color grading, spatial filters, procedural/textured brushwork, wet smudging, and Poisson Laplace healing |
+| **7. Grading, GEGL Filters & Paint Engine (`\|`)** | `levels`, `curves`, `color_balance`, `hsl`, `temp`, `threshold`, `posterize`, `quantize`, `vignette`, `grain`, `noise`, `blur`, `sharpen`, `median`, `offset`, `displace`, `shadow`, `stroke_out`, `stroke`, `pencil`, `smudge`, `heal`, `heal_line`, `clone`, `dodge`, `burn`, `convolve`, `erase` | Color grading, indexed palette dithering, GEGL spatial filters, pixel-art pencil, dynamic brushwork, wet smudging, and Poisson healing |
 
 > Query the complete operator catalog or any single operator signature at any time via `npx kalque spec --topic all` or `inspect(op="<name>")`.
 

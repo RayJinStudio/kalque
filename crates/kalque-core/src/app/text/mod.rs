@@ -2,6 +2,7 @@
 
 pub mod gimpfont;
 pub mod gimpfontfactory;
+pub mod gimptext_path;
 pub mod gimptextlayer;
 pub mod gimptextlayout;
 
@@ -15,8 +16,9 @@ pub use gimpfontfactory::{
     resolve_font_query, resolve_font_query_in, scan_system_font_catalog, suggest_similar_families,
     vfs_clear_font_catalog, vfs_set_font_catalog, ResolvedFontChoice,
 };
+pub use gimptext_path::{render_text_along_path, warp_surface_along_path, TextOnPathOutput};
 pub use gimptextlayer::{render_psd_text_layer, PsdTextLayerInfo, PsdTextStyleRun};
 pub use gimptextlayout::{
-    clear_font_vec_cache, render_badge_pill, render_text_block, render_text_block_styled,
-    TextAlign, TextRenderOutput,
+    clear_font_vec_cache, render_badge_pill, render_rich_text_block, render_text_block,
+    render_text_block_styled, TextAlign, TextRenderOutput, TextSpanSpec,
 };

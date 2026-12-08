@@ -81,6 +81,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
     let text = raw_txt.replace("\r\n", "\n").replace('\r', "\n");
 
     let anti_alias = !matches!(text_desc.get_enum_val("AntA"), Some("Anno"));
+    let mut vertical = matches!(text_desc.get_enum_val("Ornt"), Some("Vrtc"));
 
     let mut runs = Vec::new();
     let mut align = TextAlign::Left;
@@ -98,6 +99,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
                 &mut box_bounds,
                 &mut explicit_shape_type,
                 &mut line_height_mult,
+                &mut vertical,
             );
         }
     }
@@ -128,6 +130,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
             underline: false,
             strikethrough: false,
             fill_color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+            tracking: 0,
         });
     }
 
@@ -141,6 +144,7 @@ pub fn parse_tysh_block(bytes: &[u8], is_modern_tysh: bool, ibm_pc: bool) -> Res
         warp_style,
         warp_value,
         line_height_mult,
+        vertical,
     })
 }
 
@@ -209,10 +213,12 @@ fn parse_legacy_tysh5(
             underline: false,
             strikethrough: false,
             fill_color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+            tracking: 0,
         }],
         warp_style: None,
         warp_value: 0.0,
         line_height_mult: 1.22,
+        vertical: false,
     })
 }
 
@@ -226,6 +232,7 @@ fn extract_engine_data_styles(
     box_bounds_out: &mut Option<[f64; 4]>,
     shape_type_out: &mut Option<i32>,
     line_height_mult_out: &mut f32,
+    vertical_out: &mut bool,
 ) {
     let mut font_names: Vec<String> = Vec::new();
     let font_set_opt = root
@@ -267,6 +274,11 @@ fn extract_engine_data_styles(
         }
     }
 
+    if let Some(shapes) = engine_dict.get("Rendered").and_then(|r| r.get("Shapes")) {
+        if shapes.get("WritingDirection").and_then(TdtaNode::as_f64).is_some_and(|w| w.round() as i32 == 2) {
+            *vertical_out = true;
+        }
+    }
     if let Some(children) = engine_dict
         .get("Rendered")
         .and_then(|r| r.get("Shapes"))
@@ -417,6 +429,12 @@ fn extract_engine_data_styles(
                 }
             }
 
+            let tracking = ss_data
+                .get("Tracking")
+                .and_then(TdtaNode::as_f64)
+                .unwrap_or(0.0)
+                .round() as i32;
+
             let char_len = char_run_lengths
                 .get(idx)
                 .copied()
@@ -431,6 +449,7 @@ fn extract_engine_data_styles(
                 underline,
                 strikethrough,
                 fill_color,
+                tracking,
             });
         }
     }

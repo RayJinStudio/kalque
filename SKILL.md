@@ -31,7 +31,7 @@ Exposed tools (4 tools, Native = WASM parity):
 Use either the compiled native binary (`kalque`) or the cross-platform npm CLI (`npx -y kalque`):
 ```bash
 kalque spec                                       # Print ~540-token core language reference
-kalque spec --topic all                           # Print full 105-operator catalog
+kalque spec --topic all                           # Print full 120-operator catalog
 kalque spec --topic psd                           # Load domain spec: fonts|blend|color|adj|vmask|select|warp|text|mask|group|paint|psd|io|fx
 kalque spec --gbnf                                # Print GBNF grammar for constrained decoding
 kalque fonts cjk                                  # List indexed system & semantic CJK/Latin fonts
@@ -71,7 +71,7 @@ Minimize round-trips and token overhead by authoring structured, parametric `Kal
   - Math & strings: `+ - * / sin cos sqrt abs str` (string concatenation via `"item_" + str(i)`).
   - Layer removal: `del("layer_name")`.
 
-### Top-Level Functions (41 Functions)
+### Top-Level Functions (46 Functions)
 | Function | Notes |
 |---|---|
 | `canvas(w, h, bg="#0b1020", safe=48, ppi=300)` | Initialize canvas (up to `300,000×300,000` px; auto-promotes `.psb` above `30,000` px) |
@@ -81,32 +81,38 @@ Minimize round-trips and token overhead by authoring structured, parametric `Kal
 | `import_psd("file.psd\|psb", resize_canvas=true, include_hidden=true, extra_channels=false)` | Import full `.psd`/`.psb` layer tree, `TySh` text, `lfx2` styles, adjustments, `vmsk`, `PtFl`, `SoLd` |
 | `open("path.png\|jpg\|webp\|svg\|psd\|psb\|gbr", w=, h=, layer=, channel=)` | Load raster/SVG/brush/PSD asset (optional `layer=` or spot/alpha `channel=` extraction) |
 | `layer(w, h, fill="#00000000")` | Blank or solid-filled `TileSurface` raster layer |
+| `noise_layer(w=, h=, kind="perlin"\|"simplex"\|"worley"\|"turbulence"\|"rgb", scale=32, octaves=4, seed=1, tileable=false)` | Standalone multi-octave procedural noise / displacement map layer |
 | `pattern_fill("pat", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)` | Non-destructive PSD `PtFl` Pattern Fill layer |
 | `group([l1, l2, ...], isolated=false)` | PSD layer folder (`lsct`); `isolated=false` = Pass-Through (`pass`), `true` = Isolated (`norm`) |
 | `rect(w, h, radius=0, fill="#ffffff", stroke=, sw=0)` | 8× analytic SDF rounded rectangle with optional stroke |
 | `ellipse(rx, ry=rx, fill="#ffffff")` | 8× analytic SDF ellipse / circle (`rx`, `ry` are radii) |
 | `gradient("linear"\|"radial", w=, h=, from=(0,0), to=(w,h), stops=[(0,"#000"),(1,"#fff")])` | Smooth multi-stop linear or radial gradient layer |
-| `text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"\|"center"\|"right", italic=false)` | CJK/Latin TrueType/OpenType shaping (`font=` accepts `"cjk"`, `"cjk-serif"`, `"cjk-kai"`, `"sans"`, `"serif"`, `"mono"`, family/localized names, or `.ttf`/`.otf`/`.ttc` paths); exports live Adobe `TySh` |
+| `text("str"\|[spans], font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"\|"center"\|"right", italic=false, letter_spacing=0, vertical=false, path=)` | CJK/Latin shaping with `letter_spacing` (`Tracking`), East Asian vertical layout (`WritingDirection=2`), inline spans & curved path placement; exports live Adobe `TySh` |
+| `span("str", font=, size=, weight=, color=, italic=, underline=, strike=, letter_spacing=)` \| `rich_text([span(...)], max_w=, line_h=, align=, vertical=)` | Multi-style inline spans inside a single live-editable `TySh` text layer |
+| `text_path("str"\|[spans], path, font="cjk", size=32, color="#fff", letter_spacing=0, align="center", offset=0)` | 2× supersampled curved baseline typography along `arc`/`bezier`/`spline`/`line` |
 | `badge_pill("str", bg="#1e293b", fg="#f8fafc", stroke=, size=16, pad=(14,6))` | Auto-measured rounded pill badge with centered label |
 | `anchor("center"\|"top_left_safe"\|"top_right_safe"\|"bottom_left_safe"\|"bottom_right_safe"\|"left_safe"\|"right_safe"\|"top_safe"\|"bottom_safe")` | Safe-zone or canvas center anchor for `place(at=...)` |
 | `brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)` | Procedural Gaussian-hardness brush tip |
 | `brush_tex("tip.png\|svg\|webp\|gbr", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, opacity=1.0, jitter=0.0, seed=1)` | Custom stamp/texture brush (`.gbr`/SVG/PNG/WebP) with tangent rotation (`follow=true`) |
+| `dynamics("pressure"\|"calligraphy"\|"watercolor"\|"fade"\|"scatter", pressure_size=, velocity_size=, direction_angle=, color_stops=)` | GIMP Paint Dynamics matrix mapping pressure/velocity/direction/fade/random to size, opacity, angle, scatter & color gradient |
 | `line(p0, p1)` \| `spline([p0, p1, ...], segs=16)` \| `bezier(p0, c1, c2, p3, segs=24)` \| `arc((cx,cy), r, a0, a1, segs=32)` \| `along_alpha(side="all"\|"top_left"\|"top"\|"bottom"\|"left"\|"right", offset=0)` | Parametric & alpha-contour stroke/smudge/warp paths |
 | `adj_levels(...)` \| `adj_curves(...)` \| `adj_hsl(...)` \| `adj_color_balance(...)` \| `adj_channel_mixer(...)` \| `adj_exposure(...)` \| `adj_photo_filter(...)` \| `adj_black_white(...)` \| `adj_invert()` | 9 non-destructive Photoshop Adjustment Layers (`levl`, `curv`, `hue2`, `blnc`, `mixr`, `expA`, `phfl`, `blwh`, `nvrt`) |
 | `vmask_ellipse(cx, cy, rx, ry=rx, op=)` \| `vmask_rect(x, y, w, h, radius=0, op=)` \| `vmask_bezier(knots, closed=true, op=)` | Cubic Bézier vector mask subpaths with Pathfinder `op="combine"\|"subtract"\|"intersect"\|"exclude"` |
 
-### Pipe Operations (`layer | op(...)`, 64 Pipe Ops)
+### Pipe Operations (`layer | op(...)`, 74 Pipe Ops)
 - **Relational Layout, Transforms & Warping:**
   - `place(x, y)` | `place(at=anchor("..."), dx=0, dy=0)` | `move(dx, dy)` (alias `translate`)
   - `below(ref, gap=16, align="left"|"center"|"right")` | `above(ref, gap=16, align=)` | `beside(ref, gap=16, align="top"|"center"|"bottom")` | `inside(ref, pad=20, align="center"|"top_left")`
   - `fit(w, h, mode="cover"|"contain")` | `resize(w=, h=, filter="lanczos"|"bilinear")` | `crop(x, y, w, h)` | `flip("x"|"y")` | `rot(deg)` (alias `rotate`)
   - `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` — exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.
+  - `on_path(path, align="center", offset=0, baseline_shift=0)` — place live text glyphs or warp a layer along any parametric curve.
   - `warp(path, r=36, strength=0.5, mode="push"|"bloat"|"pinch"|"swirl")` — fold-free inverse-displacement Liquify sculpting.
 - **Compositing & PSD Layer Metadata:**
   - `named("layer_id")` | `opacity(0..1)` | `fill_opacity(0..1)` (PSD `iOpa`: lowers interior fill while keeping `fx_*` styles at 100%).
   - `blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"hard_light"|"dodge"|"burn"|"add"|"subtract"|"diff"|"exclusion"|"lch_hue"|"lch_chroma"|"lch_color"|"lch_lightness"|...)`
   - `clip_to(base_layer)` (non-destructive clipping mask, PSD `clipping=1`) | `clip_group(true|false)` (`clbl`) | `knockout("none"|"shallow"|"deep")` (`knko`) | `color_tag("none"|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray")` (`lclr`).
-- **Selection, Matting, Morphology & Masks:**
+- **Selection, Line-Art Fill, Matting, Morphology & Masks:**
+  - `lineart_fill((x,y), color="#38bdf8", max_gap=16, thresh=0.30, grow=2, ref=)` — GIMP smart gap-closing line-art bucket fill with under-stroke expansion.
   - `chroma_key(color="#00ff00", tol=0.20, soft=0.08, despill=0.80)` — YCbCr green/blue-screen extraction with color-spill suppression.
   - `wand_cut((x,y), tol=0.12, feather=0.0)` | `color_cut("#hex", tol=0.15, feather=0.0)` — contiguous or global background knockout.
   - `magic_wand((x,y), tol=0.12, aa=true)` | `select_color("#hex", tol=0.15, aa=true)` — generate reusable alpha mask layers.
@@ -115,9 +121,9 @@ Minimize round-trips and token overhead by authoring structured, parametric `Kal
 - **Non-Destructive PSD Layer Styles (`lfx2`):**
   - Stackable (`*Multi`): `fx_shadow(blur=16, dist=10, angle=120, spread=0, color="#000000aa", blend="multiply", global=true)` | `fx_inner_shadow(...)` | `fx_stroke(size=3, color=, pos="outside"|"inside"|"center", stops=, pattern=, pat_scale=100)` | `fx_color_overlay(color=, opacity=0.6, blend="normal")` | `fx_grad_overlay(stops=[(0,"#hex"),...], angle=90, kind="linear"|"radial"|"angle"|"reflected"|"diamond", opacity=1.0)` | `fx_pattern_overlay("pat", opacity=1.0, blend="normal", scale=100, angle=0, phase=(0,0))`
   - Single-slot: `fx_outer_glow(blur=16, spread=0.15, color=, blend="screen")` | `fx_inner_glow(blur=12, choke=0, color=, center=false, blend="screen")` | `fx_bevel(size=6, depth=120, soften=1, style="inner"|"outer"|"emboss"|"pillow", angle=120, altitude=30)` | `fx_satin(blur=14, dist=11, angle=19, color=, opacity=0.5, invert=true)` | `bake_styles()` (rasterize styles on demand).
-- **Pixel Grading, Spatial Filters & GIMP Paint Kernel:**
-  - Grading & filters: `levels(black=0, gamma=1.0, white=255)` | `curves([(0,0),(255,255)])` | `color_balance(shadows=, midtones=, highlights=)` | `hsl(h, s, l)` | `temp(-100..100)` | `vignette(strength=0.4, radius=0.7)` | `grain(amount=0.02, seed=1)` | `blur(r)` | `sharpen(amount=1.0, radius=1.0)` | `shadow(blur=24, dx=0, dy=12, color=)` | `stroke_out(w, color=)`
-  - Paint & retouch: `stroke(path, brush=, color=, blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"mandala:8")` | `smudge(path, brush=, rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none")` | `heal(at=(x,y), from=(sx,sy), r=16)` | `heal_line(path, offset=(dx,dy), r=12)` | `clone(path, offset=(dx,dy), brush=, aligned=true)` | `dodge(path, r=20, exposure=0.5, range="midtones"|"shadows"|"highlights")` | `burn(path, r=20, exposure=0.5, range=)` | `convolve(path, mode="blur"|"sharpen", r=12, rate=0.5)` | `erase(path, r=16, hard=0.5, opacity=1.0)`
+- **Pixel Grading, Indexed Quantization, GEGL Filters & GIMP Paint Kernel:**
+  - Grading & GEGL filters: `levels(black=0, gamma=1.0, white=255)` | `curves([(0,0),(255,255)])` | `color_balance(shadows=, midtones=, highlights=)` | `hsl(h, s, l)` | `temp(-100..100)` | `threshold(low=0.5, high=1.0, channel="value")` | `posterize(levels=4)` | `quantize(colors=16, dither="floyd_steinberg"|"bayer4"|"atkinson"|"none", palette=)` | `vignette(strength=0.4, radius=0.7)` | `grain(amount=0.02, seed=1)` | `noise(amount=0.15, kind="perlin", scale=24, seed=1)` | `blur(r)` | `sharpen(amount=1.0, radius=1.0)` | `median(r=2, percentile=0.5)` | `offset(dx, dy, wrap=true, half=false)` | `displace(map_layer, amount_x=20, amount_y=20, mode="cartesian"|"polar")` | `shadow(blur=24, dx=0, dy=12, color=)` | `stroke_out(w, color=)`
+  - Paint & retouch: `stroke(path, brush=, color=, blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"tiling"|"mandala:8", dynamics=)` | `pencil(path, r=0.5, color=, pixel_perfect=true, sym=, dynamics=)` | `smudge(path, brush=, rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none", dynamics=)` | `heal(at=(x,y), from=(sx,sy), r=16)` | `heal_line(path, offset=(dx,dy), r=12)` | `clone(path, offset=(dx,dy), brush=, aligned=true)` | `dodge(path, r=20, exposure=0.5, range="midtones"|"shadows"|"highlights")` | `burn(path, r=20, exposure=0.5, range=)` | `convolve(path, mode="blur"|"sharpen", r=12, rate=0.5)` | `erase(path, r=16, hard=0.5, opacity=1.0)`
 - **On-Demand Introspection:** Call `inspect({ op: "<name>" })` for any operator's exact signature or `inspect({ topic: "<domain>" })` (`all|fonts|blend|color|adj|vmask|select|warp|text|mask|group|paint|psd|fx`).
 
 ---

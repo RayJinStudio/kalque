@@ -68,6 +68,7 @@ fn psd_tysh_tdta_engine_data_and_txt2_affine_text_reconstruction_work() {
                 underline: true,
                 strikethrough: false,
                 fill_color: Srgb8([251, 191, 36, 255]).to_premul_linear(),
+                tracking: 40,
             },
             PsdTextStyleRun {
                 char_len: 2,
@@ -78,11 +79,13 @@ fn psd_tysh_tdta_engine_data_and_txt2_affine_text_reconstruction_work() {
                 underline: false,
                 strikethrough: false,
                 fill_color: Srgb8([56, 189, 248, 255]).to_premul_linear(),
+                tracking: 0,
             },
         ],
         warp_style: Some("warpNone".to_string()),
         warp_value: 0.0,
         line_height_mult: 1.25,
+        vertical: false,
     };
     let tysh_payload = encode_tysh_block(&tysh_info);
     let decoded_tysh = parse_tysh_block(&tysh_payload, true, false).expect("parse_tysh_block failed");

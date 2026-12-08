@@ -46,7 +46,7 @@ function toolsSchema() {
           topic: {
             type: "string",
             enum: ["all", "ops", "fonts", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
-            description: "Pass 'all' for full 105-operator catalog, 'fonts' for available system fonts, or a domain topic.",
+            description: "Pass 'all' for full 120-operator catalog, 'fonts' for available system fonts, or a domain topic.",
           },
           filter: {
             type: "string",

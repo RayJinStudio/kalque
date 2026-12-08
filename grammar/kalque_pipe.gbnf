@@ -29,13 +29,13 @@ tuple-or-paren ::= "(" ws-nl (expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl 
 list-lit       ::= "[" ws-nl (list-comp | expr (ws-nl "," ws-nl expr)* (ws-nl ",")?)? ws-nl "]"
 list-comp      ::= expr [ \t\r\n]+ "for" [ \t\r\n]+ ident [ \t\r\n]+ "in" [ \t\r\n]+ expr
 
-pipe-op        ::= "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "move" | "translate" | "place" | "perspective"
+pipe-op        ::= "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "move" | "translate" | "place" | "perspective" | "on_path"
                  | "named" | "below" | "above" | "beside" | "inside" | "clip_to"
                  | "opacity" | "fill_opacity" | "blend" | "clip_group" | "knockout" | "color_tag" | "mask" | "vmask"
-                 | "magic_wand" | "wand_cut" | "select_color" | "color_cut" | "chroma_key" | "grow" | "shrink" | "border"
-                 | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain" | "blur" | "sharpen" | "shadow" | "stroke_out"
+                 | "magic_wand" | "wand_cut" | "select_color" | "color_cut" | "chroma_key" | "lineart_fill" | "grow" | "shrink" | "border"
+                 | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain" | "blur" | "sharpen" | "median" | "threshold" | "posterize" | "offset" | "displace" | "noise" | "quantize" | "shadow" | "stroke_out"
                  | "fx_shadow" | "fx_inner_shadow" | "fx_outer_glow" | "fx_inner_glow" | "fx_stroke" | "fx_color_overlay" | "fx_grad_overlay" | "fx_pattern_overlay" | "fx_bevel" | "fx_satin" | "bake_styles"
-                 | "stroke" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
+                 | "stroke" | "pencil" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
 
 ident          ::= [a-zA-Z_] [a-zA-Z0-9_]*
 number         ::= ([0-9]+ ("." [0-9]*)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?

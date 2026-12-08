@@ -115,13 +115,14 @@
 | `app/core/gimpbezierdesc.c`, `gimpscanconvert.c` | `app/core/gimpbezierdesc.rs` | 三次贝塞尔子路径、Pathfinder 布尔运算与 8× 亚像素抗锯齿扫描线光栅化 |
 | `app/core/gimpbrush*.c` | `app/core/gimpbrush.rs` | GIMP `.gbr` 灰度与 RGBA 画笔编解码器 |
 | `app/core/gimppattern.c` | `app/core/gimppattern.rs` | `PatternBitmap`、`PsdPattern`、`PsdPatternFillSpec` 与周期双线性/箱式抗混叠采样 |
-| `app/core/gimpchannel-select.c` | `app/core/gimpchannel_select.rs` | 魔棒工具、按颜色选择、YCbCr 绿幕色度键与形态学扩边/缩边 |
+| `app/core/gimpchannel-select.c`, `gimplineart.c` | `app/core/gimpchannel_select.rs`, `gimplineart.rs` | 魔棒工具、按颜色选择、YCbCr 绿幕色度键、手绘线稿自动闭合填色与形态学扩边/缩边 |
+| `app/core/gimpdynamics*.c`, `gimpimage-convert-indexed.c` | `app/core/gimpdynamics.rs`, `gimpimage_convert_indexed.rs` | 笔刷动力学映射矩阵、CIE Lab 中位切分索引色调色板与 Floyd-Steinberg/Bayer 抖动量化 |
 | `app/core/gimpdrawable-*.c` | `app/core/gimpdrawable_fill.rs`, `_transform.rs`, `_filters.rs` | 解析 SDF 圆角矩形/椭圆、多色标渐变、四点透视、液化变形、Lanczos-3 缩放与空间滤镜 |
 | `app/core/gimpimagefile.c` | `app/core/gimpimagefile.rs` | WASM 内存虚拟文件系统 + 自适应 PNG / JPEG / WebP / SVG / GBR / PSD / PSB 加载器 |
 | `app/operations/layer-modes/*.c` | `app/operations/layer_modes/*.rs` | `RGB_LINEAR`、`RGB_PERCEPTUAL` 与 `CIE LAB` 混合色彩空间及 Porter-Duff 混合核 |
-| `app/operations/gimpoperation*.c` | `app/operations/gimpoperation*.rs` | 色阶、曲线、色相饱和度、色彩平衡、通道混合器、曝光度、照片滤镜与二维距离变换 |
-| `app/paint/*.c` | `app/paint/*.rs` | 笔迹重采样、对称绘画、纹理笔刷、湿涂抹、SOR 泊松无缝修复、图章与减淡加深 |
-| `app/text/*.c` | `app/text/gimptextlayout.rs`, `gimptextlayer.rs` | 中英文 TrueType/OpenType 排版渲染（`ab_glyph`）、`badge_pill` 与 `TySh` 富文本 |
+| `app/operations/gimpoperation*.c` | `app/operations/gimpoperation*.rs` | 色阶、曲线、色相饱和度、色彩平衡、通道混合器、曝光度、阈值、色调分离、环绕偏移、置换贴图、程序化噪点、中值滤波与二维距离变换 |
+| `app/paint/*.c` | `app/paint/*.rs` | 笔迹重采样、平铺/曼陀罗对称绘画、硬边像素铅笔、纹理笔刷、湿涂抹、SOR 泊松无缝修复、图章与减淡加深 |
+| `app/text/*.c` | `app/text/gimptextlayout.rs`, `gimptextlayer.rs`, `gimptext_path.rs` | 中英文排版渲染、同层多样式 `span`、字间距、中日韩竖排、文字沿路径排布与 `TySh` 富文本 |
 | `plug-ins/common/file-*.c` | `plug_ins/common/file_png_jpg_webp_svg.rs` | 无损 PNG / WebP、JPEG、SVG 布局蓝图及按扩展名路由导出 |
 | `plug-ins/file-psd/*.c` | `plug_ins/file_psd/*.rs` | 完整 Section 1–5 PSD 与 64 位 PSB 解析器、`lfx2`/`TySh`/`vmsk`/`Patt`/`SoLd` 编解码与流式导出 |
 
@@ -154,19 +155,19 @@ global_light(angle=125, alt=35)
   | named("主标题_可编辑文本")
 ```
 
-### 内置算子分类总览（共 105 个内置算子 = 41 个顶层函数 + 64 个 `|` 管道算子）
+### 内置算子分类总览（共 120 个内置算子 = 46 个顶层函数 + 74 个 `|` 管道算子）
 
 | 算子类别 | 代表算子 | 功能说明 |
 | :--- | :--- | :--- |
 | **1. 画布、文档与数学辅助** | `canvas`, `global_light`, `guide`, `define_pattern`, `import_psd`, `del`, `range`, `sin`, `cos`, `sqrt`, `abs`, `str` | 初始化画布尺寸/安全边距/PPI、设置全局光源与参考线、注册图案、导入 `.psd`/`.psb` 及几何三角计算 |
-| **2. 图层源、形状、文本与路径** | `open`, `layer`, `pattern_fill`, `group`, `rect`, `ellipse`, `gradient`, `text`, `badge_pill`, `anchor`, `brush`, `brush_tex`, `line`, `spline`, `bezier`, `arc`, `along_alpha` | 加载外部素材、创建解析几何形状与多色标渐变、中英文富文本与胶囊标签、嵌套图层组及画笔轨迹构建 |
+| **2. 图层源、噪点、形状、富文本与动力学路径** | `open`, `layer`, `noise_layer`, `pattern_fill`, `group`, `rect`, `ellipse`, `gradient`, `text`, `span`, `rich_text`, `text_path`, `badge_pill`, `anchor`, `brush`, `brush_tex`, `dynamics`, `line`, `spline`, `bezier`, `arc`, `along_alpha` | 加载素材、生成程序化噪点层、多样式行内富文本/竖排/沿路径文字、笔刷动力学映射与画笔轨迹构建 |
 | **3. PSD 无损调整层与矢量蒙版** | `adj_levels`, `adj_curves`, `adj_hsl`, `adj_color_balance`, `adj_channel_mixer`, `adj_exposure`, `adj_photo_filter`, `adj_black_white`, `adj_invert`, `vmask_ellipse`, `vmask_rect`, `vmask_bezier` | 创建可在 Photoshop 中二次调节的非破坏性调色层，以及支持布尔运算的贝塞尔矢量蒙版子路径 |
-| **4. 相对排版、几何变换与混合（`\|`）** | `move`/`translate`, `place`, `below`, `above`, `beside`, `inside`, `fit`, `resize`, `crop`, `flip`, `rot`/`rotate`, `perspective`, `warp`, `named`, `opacity`, `fill_opacity`, `blend`, `clip_to`, `clip_group`, `knockout`, `color_tag` | 免手算坐标的相对排版、四点透视贴合、液化变形、混合模式、剪贴蒙版（`clip_to`）、挖空与图层颜色标签 |
-| **5. 选区、抠图、形态学与蒙版（`\|`）** | `chroma_key`, `magic_wand`, `wand_cut`, `select_color`, `color_cut`, `grow`, `shrink`, `border`, `mask`, `vmask` | 绿幕抠图与去溢色、魔棒及按色抠图、选区扩缩去白边、羽化灰度蒙版与矢量蒙版绑定 |
+| **4. 相对排版、几何变换与混合（`\|`）** | `move`/`translate`, `place`, `below`, `above`, `beside`, `inside`, `fit`, `resize`, `crop`, `flip`, `rot`/`rotate`, `perspective`, `on_path`, `warp`, `named`, `opacity`, `fill_opacity`, `blend`, `clip_to`, `clip_group`, `knockout`, `color_tag` | 免手算坐标的相对排版、四点透视贴合、沿曲线变形排布、液化变形、混合模式、剪贴蒙版与挖空 |
+| **5. 选区、线稿闭合填色、抠图与蒙版（`\|`）** | `lineart_fill`, `chroma_key`, `magic_wand`, `wand_cut`, `select_color`, `color_cut`, `grow`, `shrink`, `border`, `mask`, `vmask` | 手绘线稿自动缺口闭合填色、绿幕抠图去溢色、魔棒及按色抠图、选区扩缩去白边与矢量蒙版 |
 | **6. PSD 非破坏性图层样式 `lfx2`（`\|`）** | `fx_shadow`, `fx_inner_shadow`, `fx_outer_glow`, `fx_inner_glow`, `fx_stroke`, `fx_color_overlay`, `fx_grad_overlay`, `fx_pattern_overlay`, `fx_bevel`, `fx_satin`, `bake_styles` | 为图层挂载可随时修改的投影、发光、渐变/图案描边、斜面浮雕等 Photoshop 图层样式（或用 `bake_styles()` 栅格化） |
-| **7. 像素调色、空间滤镜与画笔（`\|`）** | `levels`, `curves`, `color_balance`, `hsl`, `temp`, `vignette`, `grain`, `blur`, `sharpen`, `shadow`, `stroke_out`, `stroke`, `smudge`, `heal`, `heal_line`, `clone`, `dodge`, `burn`, `convolve`, `erase` | 直接像素级调色、高斯模糊/锐化/暗角/胶片颗粒、程序化/纹理笔触绘制、湿涂抹混色与泊松无缝修图 |
+| **7. 像素调色、GEGL 滤镜与绘画内核（`\|`）** | `levels`, `curves`, `color_balance`, `hsl`, `temp`, `threshold`, `posterize`, `quantize`, `vignette`, `grain`, `noise`, `blur`, `sharpen`, `median`, `offset`, `displace`, `shadow`, `stroke_out`, `stroke`, `pencil`, `smudge`, `heal`, `heal_line`, `clone`, `dodge`, `burn`, `convolve`, `erase` | 像素调色、索引色抖动量化、环绕偏移/置换贴图/噪点/中值滤波、硬边像素铅笔、动力学笔刷、湿涂抹与泊松无缝修图 |
 
-> 可随时通过命令行 `npx kalque spec --topic all` 或 MCP 的 `inspect(op="<算子名>")` 查询全部 105 个算子的精确参数签名。
+> 可随时通过命令行 `npx kalque spec --topic all` 或 MCP 的 `inspect(op="<算子名>")` 查询全部 120 个算子的精确参数签名。
 
 ---
 

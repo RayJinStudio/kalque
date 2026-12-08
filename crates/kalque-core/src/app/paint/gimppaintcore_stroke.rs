@@ -36,6 +36,7 @@ pub enum SymmetryMode {
     MirrorX,
     MirrorY,
     Mandala(u32),
+    Tiling,
 }
 
 impl SymmetryMode {
@@ -45,11 +46,14 @@ impl SymmetryMode {
             "none" | "" => Ok(Self::None),
             "mirror_x" | "x" => Ok(Self::MirrorX),
             "mirror_y" | "y" => Ok(Self::MirrorY),
+            "tiling" | "tile" | "wrap" => Ok(Self::Tiling),
             _ if low.starts_with("mandala:") => {
                 let n: u32 = low[8..].parse().map_err(|_| format!("Invalid mandala count '{s}'"))?;
                 Ok(Self::Mandala(n.clamp(2, 64)))
             }
-            _ => Err(format!("Unknown symmetry '{s}', expected none|mirror_x|mirror_y|mandala:N")),
+            _ => Err(format!(
+                "Unknown symmetry '{s}', expected none|mirror_x|mirror_y|tiling|mandala:N"
+            )),
         }
     }
 }
@@ -344,7 +348,7 @@ pub(crate) fn expand_symmetry(
     let mut out = Vec::new();
     for ch in chains {
         match sym {
-            SymmetryMode::None => out.push(ch.clone()),
+            SymmetryMode::None | SymmetryMode::Tiling => out.push(ch.clone()),
             SymmetryMode::MirrorX => {
                 out.push(ch.clone());
                 out.push(ch.iter().map(|&(x, y)| (w as f32 - x, y)).collect());
@@ -373,4 +377,57 @@ pub(crate) fn expand_symmetry(
     }
     out
 }
+
+/// Compute per-sample `(cumulative_dist_px, normalized_velocity_0_1, tangent_rad)` for `PaintDynamicsSpec`.
+/// Simulated velocity slows down naturally around high-curvature bends and accelerates along straight runs.
+pub(crate) fn compute_sample_kinematics(
+    samples: &[(f32, f32, f32)],
+    raw_chain: &[(f32, f32)],
+) -> Vec<(f32, f32, f32)> {
+    let n = samples.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    if n == 1 {
+        let ang = if raw_chain.len() >= 2 {
+            (raw_chain[1].1 - raw_chain[0].1).atan2(raw_chain[1].0 - raw_chain[0].0)
+        } else {
+            0.0
+        };
+        return vec![(0.0, 0.5, ang)];
+    }
+
+    let mut cum_dist = vec![0.0_f32; n];
+    for i in 1..n {
+        cum_dist[i] = cum_dist[i - 1]
+            + (samples[i].0 - samples[i - 1].0).hypot(samples[i].1 - samples[i - 1].1);
+    }
+
+    let mut tangents = vec![0.0_f32; n];
+    for i in 0..n {
+        let p0 = samples[i.saturating_sub(1)];
+        let p1 = samples[(i + 1).min(n - 1)];
+        tangents[i] = (p1.1 - p0.1).atan2(p1.0 - p0.0);
+    }
+
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let i_prev = i.saturating_sub(2);
+        let i_next = (i + 2).min(n - 1);
+        let ds = (cum_dist[i_next] - cum_dist[i_prev]).max(1e-3);
+        let mut d_ang = (tangents[i_next] - tangents[i_prev]).abs();
+        if d_ang > std::f32::consts::PI {
+            d_ang = std::f32::consts::TAU - d_ang;
+        }
+        let curvature = d_ang / ds; // rad / px
+        // Low curvature -> fast stroke velocity (~0.9); tight turn -> slower velocity (~0.2)
+        let corner_slowdown = (-curvature * 14.0).exp();
+        let u = samples[i].2;
+        let end_accel = (4.0 * u * (1.0 - u)).sqrt().clamp(0.35, 1.0);
+        let vel = (0.15 + 0.85 * corner_slowdown * end_accel).clamp(0.0, 1.0);
+        out.push((cum_dist[i], vel, tangents[i]));
+    }
+    out
+}
+
 

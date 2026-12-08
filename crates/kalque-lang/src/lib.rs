@@ -1,27 +1,35 @@
 //! `kalque-lang`: Zero-dep `Kalque-Pipe` parser & evaluator with `def` macros, `[... for i in ...]` comprehensions, indexing, Layer Groups, and `clip_to`.
 
 use kalque_core::filters::{
-    apply_color_balance, apply_curves, apply_drop_shadow, apply_film_grain, apply_hsl,
-    apply_levels_full, apply_mask, apply_outer_stroke, apply_temperature, apply_vignette, crop_surface,
-    fit_surface, flip_surface, gaussian_blur, resize_bilinear, rotate_surface, unsharp_mask,
+    apply_color_balance, apply_curves, apply_displace, apply_drop_shadow, apply_film_grain,
+    apply_hsl, apply_levels_full, apply_mask, apply_median_blur, apply_offset, apply_outer_stroke,
+    apply_posterize, apply_procedural_noise, apply_temperature, apply_threshold, apply_vignette,
+    builtin_indexed_palette, crop_surface, fit_surface, flip_surface, gaussian_blur,
+    quantize_indexed, render_procedural_noise_surface, resize_bilinear, rotate_surface,
+    unsharp_mask, DisplaceMode, IndexedDitherMode, MedianNeighborhood, OffsetEdgeMode,
+    ProceduralNoiseKind, ThresholdChannel,
 };
 use kalque_core::select::{
-    apply_chroma_key, border_alpha, magic_wand_mask, morph_alpha, select_by_color_mask, wand_cutout,
+    apply_chroma_key, border_alpha, lineart_bucket_fill, magic_wand_mask, morph_alpha,
+    select_by_color_mask, wand_cutout, LineArtDetectMode,
 };
 use kalque_core::warp::{paint_warp, perspective_warp, resize_lanczos3};
 use kalque_core::paint::{
     extract_alpha_contours, paint_clone, paint_convolve_or_erase, paint_dodge_burn,
-    paint_heal_line, paint_heal_spot, paint_smudge, paint_stroke, sample_arc, sample_catmull_rom,
-    sample_cubic_bezier, BrushSpec, PaintTelemetry, SymmetryMode,
+    paint_heal_line, paint_heal_spot, paint_pencil, paint_smudge_with_dynamics,
+    paint_stroke_with_dynamics, paint_texture_stroke_with_dynamics, sample_arc, sample_catmull_rom,
+    sample_cubic_bezier, BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec,
 };
-use kalque_core::paint::{paint_texture_stroke, TextureBrushSpec};
 use kalque_core::shapes::{load_image_file_sized, render_ellipse, render_gradient, render_rounded_rect};
 use std::borrow::Cow;
 use std::sync::Arc;
 use kalque_core::text::{
-    format_font_catalog_for_agent, is_sfnt_extension, render_text_block_styled, TextAlign,
+    format_font_catalog_for_agent, is_sfnt_extension, render_rich_text_block,
+    render_text_along_path, warp_surface_along_path, TextAlign, TextSpanSpec,
 };
-use kalque_core::{PsdTextLayerInfo, PsdTextStyleRun};
+use kalque_core::{
+    DynamicsSource, FadeRepeat, PaintDynamicsSpec, PsdTextLayerInfo, PsdTextStyleRun,
+};
 use kalque_core::scene::composite_layer_list;
 use kalque_core::{
     audit_scene, bezier_ellipse_subpath, import_psd_into_scene, load_psd_file,
@@ -39,18 +47,18 @@ use std::path::{Path, PathBuf};
 
 pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/kalque_pipe.gbnf");
 
-/// Concise ~540-token reference embedded directly into `eval` MCP tool description (covers all 105 built-in functions & pipe operators).
+/// Concise reference embedded directly into `eval` MCP tool description (covers all 120 built-in functions & pipe operators).
 pub const SPEC_PIPE: &str = r##"Kalque-Pipe (top-left, linear-premul RGBA, px; scalars/macros/patterns/layers persist):
 Canvas/Math: canvas(w,h,bg="#0b1020",safe=48,ppi=300) global_light(angle=120,alt=30,visible=true) guide(pos,vertical=true) define_pattern("name",tile,w=,h=,id=) import_psd("f.psd|psb",resize_canvas=true) del("name") def f(a,b=1)=expr [e for i in range(n)] sin(x) cos(x) sqrt(x) abs(x) str(x)
-Sources/Paths: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) group([l1,l2],isolated=false) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=) text("s",font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left") badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) anchor("center") brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) line(p0,p1) spline(pts) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all",offset=0)
+Sources/Text/Paths: open("p.png|jpg|webp|svg|psd|psb|gbr",w=,h=,layer=,channel=) layer(w,h,fill=) noise_layer(w=,h=,kind="perlin"|"simplex"|"worley"|"turbulence",scale=32,octaves=4,seed=1,tileable=false) pattern_fill("pat",w=,h=,scale=100,angle=0,phase=(0,0),align=true) group([l1,l2],isolated=false) rect(w,h,radius=0,fill=,stroke=,sw=0) ellipse(rx,ry,fill=) gradient("linear"|"radial",w=,h=,from=,to=,stops=) text("s"|[spans],font="cjk",size=32,weight=700,color="#fff",max_w=,line_h=1.2,align="left",italic=false,letter_spacing=0,vertical=false,path=) span("s",font=,size=,weight=,color=,italic=,underline=,strike=,letter_spacing=) rich_text([span(...)],max_w=,line_h=1.22,align="left",vertical=false) text_path("s"|[spans],path,font="cjk",size=32,color="#fff",letter_spacing=0,align="center",offset=0) badge_pill("s",bg=,fg=,stroke=,size=16,pad=(14,6)) anchor("center") brush(r=16,hard=0.5,spacing=0.1) brush_tex("tip.gbr",r=20) dynamics("pressure"|"calligraphy"|"watercolor"|"fade"|"scatter",pressure_size=,velocity_size=,direction_angle=,color_stops=) line(p0,p1) spline(pts) bezier(p0,c1,c2,p3) arc(c,r,a0,a1) along_alpha(side="all",offset=0)
 PSD Adj/VMask: adj_levels(black=0,gamma=1,white=255,r=,g=,b=) adj_curves(pts=[(0,0),(255,255)],r=,g=,b=) adj_hsl(h=0,s=0,l=0,colorize=false,reds=,blues=...) adj_color_balance(shadows=,midtones=,highlights=) adj_channel_mixer(mono=false,r=,g=,b=) adj_exposure(exp=0,offset=0,gamma=1) adj_photo_filter(color=,density=0.25) adj_black_white() adj_invert() vmask_ellipse(cx,cy,rx,ry,op="combine"|"subtract") vmask_rect(x,y,w,h,radius=0,op=) vmask_bezier(knots,closed=true,op=)
-Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg)|rotate(deg) flip("x"|"y") move(dx,dy)|translate(dx,dy) perspective([tl,tr,br,bl]) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left")|above(...)|beside(...)|inside(ref,pad=20) named("id") opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") clip_to(base) clip_group(true) knockout("none"|"shallow"|"deep") color_tag("red") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) color_cut("#hex",tol=0.15) grow(px) shrink(px) border(px)
+Layout/Select (|): fit(w,h,mode="cover") resize(w=,h=,filter="lanczos") crop(x,y,w,h) rot(deg)|rotate(deg) flip("x"|"y") move(dx,dy)|translate(dx,dy) perspective([tl,tr,br,bl]) on_path(path,align="center",offset=0) place(at=anchor("top_left_safe"|"right_safe"|"center"),dx=0,dy=0) below(ref,gap=16,align="left")|above(...)|beside(...)|inside(ref,pad=20) named("id") opacity(a) fill_opacity(a) blend("normal"|"multiply"|"screen"|"overlay"|"soft_light"|"lch_color") clip_to(base) clip_group(true) knockout("none"|"shallow"|"deep") color_tag("red") mask(m,invert=false,feather=0) vmask([subpaths],invert=false,even_odd=false) chroma_key(color="#0f0",tol=0.2,soft=0.08,despill=0.8) wand_cut((x,y),tol=0.12) magic_wand((x,y),tol=0.12) select_color("#hex",tol=0.15) color_cut("#hex",tol=0.15) lineart_fill((x,y),color="#38bdf8",max_gap=16,thresh=0.3,grow=2,ref=) grow(px) shrink(px) border(px)
 PSD Layer Styles (| non-destructive lfx2): fx_shadow(blur=16,dist=10,angle=120,spread=0,color=) fx_inner_shadow(blur=10,dist=5,angle=120,choke=0,color=) fx_outer_glow(blur=16,spread=0.15,color=) fx_inner_glow(blur=12,choke=0,color=,center=false) fx_stroke(size=3,color=,pos="outside"|"inside"|"center",stops=,pattern=) fx_color_overlay(color=,opacity=0.6,blend=) fx_grad_overlay(stops=[(0,"#hex"),...],angle=90,kind="linear"|"radial",opacity=1) fx_pattern_overlay("pat",opacity=1,blend="normal",scale=100,angle=0,phase=(0,0)) fx_bevel(size=6,depth=120,soften=1,style="inner"|"outer"|"emboss"|"pillow") fx_satin(blur=14,dist=11,angle=19,color=) bake_styles()
-Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) blur(r) sharpen(amt,r=1) shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none") smudge(path,brush=,rate=0.75,flow=0,color=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
+Filters/Paint (|): levels(b,g,w) curves([(0,0),(255,255)]) color_balance(shadows=,midtones=,highlights=) hsl(h,s,l) temp(k) threshold(low=0.5,high=1.0,channel="value") posterize(levels=4) quantize(colors=16,dither="floyd_steinberg"|"bayer4"|"atkinson"|"none",palette=) vignette(strength=0.4,radius=0.7) grain(amt=0.02,seed=1) noise(amt=0.15,kind="perlin",scale=24,seed=1) blur(r) sharpen(amt,r=1) median(r=2,percentile=0.5) offset(dx,dy,wrap=true,half=false) displace(map,amount_x=20,amount_y=20,mode="cartesian") shadow(blur=24,dx=0,dy=12,color=) stroke_out(w,color=) stroke(path,brush=,color=,blend="normal",taper=(0,0),sym="none",dynamics=) pencil(path,r=0.5,color=,pixel_perfect=true,sym="none",dynamics=) smudge(path,brush=,rate=0.75,flow=0,color=,dynamics=) warp(path,r=36,strength=0.5,mode="push"|"bloat"|"pinch"|"swirl") heal(at=,from=,r=16) heal_line(from=,to=,offset=,r=12) clone(path,offset=,brush=) dodge(path,r=20) burn(path,r=20) convolve(path,mode="blur",r=12) erase(path,r=16)
 Topics (inspect): all ops fonts blend color adj vmask select warp text mask group paint psd io fx (or pass op="<name>")"##;
 
-/// Complete 105-operator machine-readable catalog returned by `inspect(topic="all")` / `inspect(topic="ops")`.
-pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (105 Built-Ins = 41 Top-Level Functions + 64 Pipe Operators)
+/// Complete 120-operator machine-readable catalog returned by `inspect(topic="all")` / `inspect(topic="ops")`.
+pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (120 Built-Ins = 46 Top-Level Functions + 74 Pipe Operators)
 
 [1] Canvas, Document, Pattern Registry & Math Helpers (12 functions)
 - canvas(w, h, bg="#0b1020", safe=48, ppi=300)
@@ -62,19 +70,24 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (10
 - range(end) | range(start, end, step)
 - sin(rad) | cos(rad) | sqrt(x) | abs(x) | str(val)
 
-[2] Layer Sources, Shapes, Typography & Brush/Path Builders (17 functions)
+[2] Layer Sources, Procedural Noise, Shapes, Rich Typography & Brush/Dynamics/Path Builders (22 functions)
 - open("path.png|jpg|webp|svg|psd|psb|gbr", w=, h=, layer=, channel=)
 - layer(w, h, fill="#00000000")
+- noise_layer(w=, h=, kind="perlin"|"simplex"|"worley"|"turbulence"|"rgb", scale=32, octaves=4, persistence=0.5, lacunarity=2.0, seed=1, low="#000000", high="#ffffff", tileable=false)
 - pattern_fill("pat", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)
 - group([layer1, layer2, ...], isolated=false)
 - rect(w, h, radius=0, fill="#ffffff", stroke=, sw=0)
 - ellipse(rx, ry=rx, fill="#ffffff")
 - gradient("linear"|"radial", w=, h=, from=(0,0), to=(w,h), stops=[(0,"#000"),(1,"#fff")])
-- text("str", font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right", italic=false)
+- text("str"|[spans], font="cjk", size=32, weight=700, color="#ffffff", max_w=, line_h=1.2, align="left"|"center"|"right", italic=false, letter_spacing=0.0, vertical=false, underline=false, strike=false, path=)
+- span("str", font="cjk", size=32, weight=700, color="#ffffff", italic=false, underline=false, strike=false, letter_spacing=0.0)
+- rich_text([span1, span2, ...], max_w=, line_h=1.22, align="left"|"center"|"right", vertical=false)
+- text_path("str"|[spans], path, font="cjk", size=32, weight=700, color="#ffffff", letter_spacing=0.0, align="center"|"left"|"right", offset=0.0, baseline_shift=0.0, italic=false)
 - badge_pill("str", bg="#1e293b", fg="#f8fafc", stroke=, size=16, pad=(14,6))
 - anchor("center"|"top_left_safe"|"top_right_safe"|"bottom_left_safe"|"bottom_right_safe"|"left_safe"|"right_safe"|"top_safe"|"bottom_safe")
 - brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)
 - brush_tex("tip.png|svg|webp|gbr", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, opacity=1.0, jitter=0.0, seed=1)
+- dynamics(preset="off"|"pressure"|"calligraphy"|"watercolor"|"fade"|"scatter", pressure_size=0.0, pressure_opacity=0.0, velocity_size=0.0, fade_size=0.0, fade_opacity=0.0, fade_px=200, direction_angle=false, random_size=0.0, random_angle=0.0, scatter=0.0, color_stops=, color_src="fade")
 - line((x0,y0), (x1,y1))
 - spline([(x0,y0), (x1,y1), ...], segs=16)
 - bezier((x0,y0), (c1x,c1y), (c2x,c2y), (x3,y3), segs=24)
@@ -95,7 +108,7 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (10
 - vmask_rect(x, y, w, h, radius=0, op="combine"|"subtract"|"intersect"|"exclude")
 - vmask_bezier([((in_x,in_y),(ax,ay),(out_x,out_y)), ...], closed=true, op="combine")
 
-[4] Transform, Relative Layout & Layer Compositing Pipe Operators (23 pipe ops)
+[4] Transform, Path Placement, Relative Layout & Layer Compositing Pipe Operators (24 pipe ops)
 - move(dx, dy) | translate(dx, dy)
 - place(x, y) | place(at=anchor("center"), dx=0, dy=0)
 - below(ref_layer, gap=16, align="left"|"center"|"right")
@@ -108,6 +121,7 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (10
 - flip("x"|"y")
 - rot(angle_deg) | rotate(angle_deg)
 - perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])
+- on_path(path, align="center"|"left"|"right", offset=0.0, baseline_shift=0.0)
 - warp(path, r=36, strength=0.5, mode="push"|"bloat"|"pinch"|"swirl")
 - named("layer_id")
 - opacity(0.0..1.0)
@@ -118,12 +132,13 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (10
 - knockout("none"|"shallow"|"deep")
 - color_tag("none"|"red"|"orange"|"yellow"|"green"|"blue"|"violet"|"gray")
 
-[5] Selection, Matting, Morphology & Mask Pipe Operators (10 pipe ops)
+[5] Selection, Line-Art Smart Fill, Matting, Morphology & Mask Pipe Operators (11 pipe ops)
 - magic_wand((seed_x, seed_y), tol=0.12, aa=true)
 - wand_cut((seed_x, seed_y), tol=0.12, feather=0.0)
 - select_color("#hex", tol=0.15, aa=true)
 - color_cut("#hex", tol=0.15, feather=0.0)
 - chroma_key(color="#00ff00", tol=0.20, soft=0.08, despill=0.80)
+- lineart_fill((seed_x, seed_y), color="#38bdf8", max_gap=16, thresh=0.30, grow=2, mode="auto"|"alpha"|"luma", ref=, merged=false, blend="normal")
 - grow(radius_px)
 - shrink(radius_px)
 - border(width_px, color=)
@@ -143,20 +158,28 @@ pub const SPEC_ALL_CATALOG: &str = r##"Kalque-Pipe Complete Operator Catalog (10
 - fx_satin(blur=14, dist=11, angle=19, color="#00000066", opacity=0.5, blend="multiply", invert=true)
 - bake_styles()
 
-[7] Pixel Grading, Spatial Filters & GIMP Paint Engine Pipe Operators (20 pipe ops)
+[7] Pixel Grading, Indexed Quantization, GEGL Spatial Filters & GIMP Paint Engine Pipe Operators (28 pipe ops)
 - levels(black=0, gamma=1.0, white=255)
 - curves([(0,0), (128,140), (255,255)])
 - color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0))
 - hsl(h=0, s=0, l=0)
 - temp(shift=-100..100)
+- threshold(low=0.5, high=1.0, channel="value"|"luminance"|"red"|"green"|"blue"|"alpha"|"rgb")
+- posterize(levels=4, alpha=false)
+- quantize(colors=16, dither="floyd_steinberg"|"fs_low_bleed"|"atkinson"|"bayer4"|"bayer8"|"none", palette=, amount=1.0, alpha_thresh=)
 - vignette(strength=0.4, radius=0.7)
 - grain(amount=0.02, seed=1)
+- noise(amount=0.15, kind="perlin"|"simplex"|"worley"|"turbulence"|"rgb", scale=24.0, octaves=4, seed=1, mono=true, tileable=false)
 - blur(radius_px)
 - sharpen(amount=1.0, radius=1.0)
+- median(r=2, percentile=0.5, shape="circle"|"square"|"diamond")
+- offset(dx=0, dy=0, wrap=true, edge="wrap"|"transparent"|"color"|"clamp", fill="#00000000", half=false)
+- displace(map_layer, amount_x=20.0, amount_y=20.0, mode="cartesian"|"polar", edge="clamp"|"wrap"|"transparent", center=0.5)
 - shadow(blur=24, dx=0, dy=12, color="#00000088")
 - stroke_out(width_px, color="#ffffff")
-- stroke(path, brush=brush(r=12), color="#ffffffff", blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"mandala:8")
-- smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none")
+- stroke(path, brush=brush(r=12), color="#ffffffff", blend="normal", taper=(0,0), sym="none"|"mirror_x"|"mirror_y"|"tiling"|"mandala:8", dynamics=)
+- pencil(path, brush=brush(r=0.5), color="#ffffffff", pixel_perfect=true, blend="normal", taper=(0,0), sym="none"|"tiling"|"mandala:8", dynamics=)
+- smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=, merged=false, taper=(0,0), sym="none", dynamics=)
 - heal(at=(x,y), from=(sx,sy), r=16)
 - heal_line(path, offset=(dx,dy), r=12)
 - clone(path, offset=(dx,dy), brush=brush(r=16), aligned=true)
@@ -181,19 +204,24 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "sqrt" => Some("sqrt(non_negative_number)"),
         "abs" => Some("abs(number)"),
         "str" => Some("str(value)  # converts number/bool to string for \"prefix_\" + str(i)"),
-        // [2] Layer Sources, Shapes, Typography & Paths
+        // [2] Layer Sources, Shapes, Typography, Dynamics & Paths
         "open" => Some("open(\"file.png|jpg|webp|svg|psd|psb|gbr\", w=, h=, layer=\"name\", channel=\"Spot 1\")"),
         "layer" => Some("layer(w, h, fill=\"#00000000\")"),
+        "noise_layer" => Some("noise_layer(w=, h=, kind=\"perlin\"|\"simplex\"|\"worley\"|\"turbulence\"|\"rgb\", scale=32, octaves=4, persistence=0.5, lacunarity=2.0, seed=1, low=\"#000000\", high=\"#ffffff\", tileable=false)"),
         "pattern_fill" => Some("pattern_fill(\"checker\", w=, h=, scale=100, angle=0, phase=(0,0), align=true, linked=true)"),
         "group" => Some("group([layer1, layer2, ...], isolated=false)"),
         "rect" => Some("rect(w, h, radius=0, fill=\"#ffffff\", stroke=, sw=0)"),
         "ellipse" => Some("ellipse(rx, ry=rx, fill=\"#ffffff\")"),
         "gradient" => Some("gradient(\"linear\"|\"radial\", w=, h=, from=(0,0), to=(w,h), stops=[(0,\"#000\"),(1,\"#fff\")])"),
-        "text" => Some("text(\"str\", font=\"cjk\"|\"cjk-serif\"|\"cjk-kai\"|\"sans\"|\"serif\"|\"mono\"|\"<family>\", size=32, weight=700, color=\"#ffffff\", max_w=, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false)"),
+        "text" => Some("text(\"str\"|[spans], font=\"cjk\"|\"cjk-serif\"|\"cjk-kai\"|\"sans\"|\"serif\"|\"mono\"|\"<family>\", size=32, weight=700, color=\"#ffffff\", max_w=, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false, letter_spacing=0.0, vertical=false, underline=false, strike=false, path=)"),
+        "span" => Some("span(\"str\", font=\"cjk\", size=32, weight=700, color=\"#ffffff\", italic=false, underline=false, strike=false, letter_spacing=0.0)"),
+        "rich_text" => Some("rich_text([span(\"A\", color=\"#38bdf8\", size=40), span(\"B\", color=\"#f8fafc\", underline=true)], max_w=, line_h=1.22, align=\"left\", vertical=false)"),
+        "text_path" => Some("text_path(\"str\"|[spans], arc((300,300), 180, -150, -30), font=\"cjk\", size=32, weight=700, color=\"#ffffff\", letter_spacing=2.0, align=\"center\", offset=0.0, baseline_shift=0.0)"),
         "badge_pill" => Some("badge_pill(\"str\", bg=\"#1e293b\", fg=\"#f8fafc\", stroke=, size=16, pad=(14,6))"),
         "anchor" => Some("anchor(\"center\"|\"top_left_safe\"|\"top_right_safe\"|\"bottom_left_safe\"|\"bottom_right_safe\"|\"left_safe\"|\"right_safe\"|\"top_safe\"|\"bottom_safe\")"),
         "brush" => Some("brush(r=16, hard=0.5, spacing=0.10, aspect=1.0, angle=0, opacity=1.0, flow=1.0, jitter=0.0, seed=1)"),
         "brush_tex" => Some("brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)"),
+        "dynamics" => Some("dynamics(preset=\"pressure\"|\"calligraphy\"|\"watercolor\"|\"fade\"|\"scatter\", pressure_size=0.75, pressure_opacity=0.6, velocity_size=-0.4, fade_px=200, direction_angle=false, scatter=0.0, color_stops=[(0,\"#38bdf8\"),(1,\"#f472b6\")], color_src=\"fade\")"),
         "line" => Some("line((x0, y0), (x1, y1))"),
         "spline" => Some("spline([(x0, y0), (x1, y1), ...], segs=16)"),
         "bezier" => Some("bezier((x0, y0), (c1x, c1y), (c2x, c2y), (x3, y3), segs=24)"),
@@ -223,6 +251,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "flip" => Some("layer | flip(\"x\"|\"y\")"),
         "rot" | "rotate" => Some("layer | rot(angle_deg)  # alias: rotate(angle_deg)"),
         "perspective" => Some("layer | perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])  # [TL, TR, BR, BL] canvas quad"),
+        "on_path" => Some("text_or_layer | on_path(arc((300,300), 160, -150, -30), align=\"center\"|\"left\"|\"right\", offset=0.0, baseline_shift=0.0)"),
         "warp" => Some("layer | warp(spline([...]), r=40, strength=0.6, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")"),
         "named" => Some("layer | named(\"layer_id\")"),
         "opacity" => Some("layer | opacity(0.0..1.0)"),
@@ -238,6 +267,7 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "select_color" => Some("layer | select_color(\"#hex\", tol=0.15, aa=true)  # outputs global color-match alpha mask"),
         "color_cut" => Some("layer | color_cut(\"#hex\", tol=0.15, feather=0.0)  # knocks out matching color globally"),
         "chroma_key" => Some("layer | chroma_key(color=\"#00ff00\", tol=0.20, soft=0.08, despill=0.8)"),
+        "lineart_fill" => Some("layer | lineart_fill((seed_x, seed_y), color=\"#38bdf8\", max_gap=16, thresh=0.30, grow=2, mode=\"auto\"|\"alpha\"|\"luma\", ref=ink_layer, merged=false, blend=\"normal\")"),
         "grow" => Some("layer | grow(radius_px)"),
         "shrink" => Some("layer | shrink(radius_px)"),
         "border" => Some("layer | border(width_px, color=\"#ffffff\")"),
@@ -255,20 +285,28 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "fx_bevel" => Some("layer | fx_bevel(size=6, depth=120, soften=1, angle=120, altitude=30, style=\"inner\"|\"outer\"|\"emboss\"|\"pillow\")"),
         "fx_satin" => Some("layer | fx_satin(blur=14, dist=11, angle=19, color=\"#00000066\", opacity=0.5, invert=true)"),
         "bake_styles" => Some("layer | bake_styles()  # rasterizes non-destructive lfx2 styles & masks into pixels"),
-        // [7] Pixel Filters & GIMP Paint Engine
+        // [7] Pixel Filters, GEGL Spatial Ops & GIMP Paint Engine
         "levels" => Some("layer | levels(black=0, gamma=1.0, white=255)"),
         "curves" => Some("layer | curves([(0,0), (128,145), (255,255)])"),
         "color_balance" => Some("layer | color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))"),
         "hsl" => Some("layer | hsl(h=0, s=0.0, l=0.0)"),
         "temp" => Some("layer | temp(shift=-100..100)"),
+        "threshold" => Some("layer | threshold(low=0.5, high=1.0, channel=\"value\"|\"luminance\"|\"red\"|\"green\"|\"blue\"|\"alpha\"|\"rgb\")"),
+        "posterize" => Some("layer | posterize(levels=4, alpha=false)"),
+        "quantize" => Some("layer | quantize(colors=16, dither=\"floyd_steinberg\"|\"fs_low_bleed\"|\"atkinson\"|\"bayer4\"|\"bayer8\"|\"none\", palette=\"pico8\"|\"gameboy\"|[\"#000\",\"#fff\"], amount=1.0, alpha_thresh=)"),
         "vignette" => Some("layer | vignette(strength=0.4, radius=0.7)"),
         "grain" => Some("layer | grain(amount=0.02, seed=1)"),
+        "noise" => Some("layer | noise(amount=0.15, kind=\"perlin\"|\"simplex\"|\"worley\"|\"turbulence\"|\"rgb\", scale=24.0, octaves=4, seed=1, mono=true, tileable=false)"),
         "blur" => Some("layer | blur(radius_px)"),
         "sharpen" => Some("layer | sharpen(amount=1.0, radius=1.0)"),
+        "median" => Some("layer | median(r=2, percentile=0.5, shape=\"circle\"|\"square\"|\"diamond\")"),
+        "offset" => Some("layer | offset(dx=0, dy=0, wrap=true, edge=\"wrap\"|\"transparent\"|\"color\"|\"clamp\", fill=\"#00000000\", half=false)"),
+        "displace" => Some("layer | displace(map_layer, amount_x=20.0, amount_y=20.0, mode=\"cartesian\"|\"polar\", edge=\"clamp\"|\"wrap\"|\"transparent\", center=0.5)"),
         "shadow" => Some("layer | shadow(blur=24, dx=0, dy=12, color=\"#00000088\")"),
         "stroke_out" => Some("layer | stroke_out(width_px, color=\"#ffffff\")"),
-        "stroke" => Some("layer | stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"mandala:8\")"),
-        "smudge" => Some("layer | smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=\"#hex\", merged=false, taper=(0.1,0.3))"),
+        "stroke" => Some("layer | stroke(path, brush=brush(r=12), color=\"#ffffffff\", blend=\"normal\", taper=(0.1,0.2), sym=\"none\"|\"mirror_x\"|\"tiling\"|\"mandala:8\", dynamics=)"),
+        "pencil" => Some("layer | pencil(path, brush=brush(r=0.5), color=\"#ffffffff\", pixel_perfect=true, blend=\"normal\", taper=(0,0), sym=\"none\"|\"tiling\"|\"mandala:8\", dynamics=)"),
+        "smudge" => Some("layer | smudge(path, brush=brush(r=16,hard=0.3), rate=0.75, flow=0.0, color=\"#hex\", merged=false, taper=(0.1,0.3), sym=\"none\", dynamics=)"),
         "heal" => Some("layer | heal(at=(x, y), from=(src_x, src_y), r=16)"),
         "heal_line" => Some("layer | heal_line(path, offset=(dx, dy), r=12)"),
         "clone" => Some("layer | clone(path, offset=(dx, dy), brush=brush(r=16), aligned=true)"),
@@ -295,23 +333,23 @@ pub fn spec_topic(topic: &str) -> Result<Cow<'static, str>, String> {
     match low.as_str() {
         "all" | "ops" | "catalog" => Ok(Cow::Borrowed(SPEC_ALL_CATALOG)),
         "blend" => Ok(Cow::Borrowed("Blend topic (GIMP parity):\n- RGB_LINEAR blend_space: normal (UNION), multiply, add, subtract, divide, darken, lighten (CLIP_TO_BACKDROP on layers).\n- RGB_PERCEPTUAL (sRGB) blend_space: screen, overlay, soft_light (Pegtop), hard_light, dodge, burn, diff, exclusion, grain_extract, grain_merge, vivid_light, pin_light, linear_light, linear_burn, hard_mix, hsv_hue, hsv_saturation, hsl_color, hsv_value.\n- CIE 1976 LAB (D50) blend_space: lch_hue, lch_chroma, lch_color, lch_lightness.")),
-        "color" => Ok(Cow::Borrowed("Color topic (destructive per-layer grading; for non-destructive PSD adjustment layers see topic=\"adj\"):\n- `levels(black=0..255, gamma=0.1..5.0, white=0..255)`\n- `curves([(in,out),...])` (GIMP 4-neighbor spline in perceptual sRGB)\n- `color_balance(shadows=(cr,mg,yb), midtones=(0,0,0), highlights=(0,0,0))`\n- `hsl(h=-180..180, s=-1..1, l=-1..1)` | `temp(k=-100..100)` | `vignette(strength, radius)` | `grain(amount, seed)`.")),
+        "color" => Ok(Cow::Borrowed("Color & GEGL Filters topic (destructive per-layer grading; for non-destructive PSD adjustment layers see topic=\"adj\"):\n- `levels(black=0..255, gamma=0.1..5.0, white=0..255)` | `curves([(in,out),...])` | `color_balance(...)` | `hsl(h, s, l)` | `temp(k)`\n- `threshold(low=0.5, high=1.0, channel=\"value\"|\"luminance\"|\"alpha\")` | `posterize(levels=4)` | `quantize(colors=16, dither=\"floyd_steinberg\"|\"bayer4\"|\"atkinson\"|\"none\", palette=\"pico8\"|\"gameboy\"|[...])`\n- `noise_layer(w=, h=, kind=\"perlin\"|\"simplex\"|\"worley\"|\"turbulence\", scale=32, tileable=true)` | `layer | noise(amount=0.15, kind=\"perlin\", scale=24)`\n- `median(r=2, percentile=0.5)` | `offset(dx, dy, wrap=true, half=false)` | `displace(map_layer, amount_x=20, amount_y=20, mode=\"cartesian\"|\"polar\")` | `vignette(...)` | `grain(...)`.")),
         "adj" | "adjustments" => Ok(Cow::Borrowed("PSD Non-Destructive Adjustment Layers topic (`levl`/`curv`/`hue2`/`blnc`/`mixr`/`expA`/`phfl`/`blwh`/`nvrt`):\n- `adj_levels(black=0, gamma=1.0, white=255, out_black=0, out_white=255, r=(b,g,w), g=, b=)`\n- `adj_curves(pts=[(0,0),(128,145),(255,255)], r=, g=, b=)`\n- `adj_hsl(h=0, s=0, l=0, colorize=false, reds=(dh,ds,dl), yellows=, greens=, cyans=, blues=, magentas=)`\n- `adj_color_balance(shadows=(0,0,0), midtones=(0,0,0), highlights=(0,0,0), preserve_lum=true)`\n- `adj_channel_mixer(mono=false, r=(1,0,0,0), g=(0,1,0,0), b=(0,0,1,0), gray=(0.4,0.4,0.2,0))`\n- `adj_exposure(exp=0.0, offset=0.0, gamma=1.0)` | `adj_photo_filter(color=\"#ec8a00\", density=0.25)` | `adj_black_white(...)` | `adj_invert()`\n- Scope with `| clip_to(base_layer)`, `| mask(m)`, `| vmask(...)`, or place inside `group([...], isolated=true)`.")),
         "vmask" | "vector" => Ok(Cow::Borrowed("Bezier Vector Masks (`vmsk`/`vsms`) & Compositing Flags topic:\n- Builders: `vmask_ellipse(cx, cy, rx, ry, op=\"combine\"|\"subtract\"|\"intersect\"|\"exclude\")`, `vmask_rect(x, y, w, h, radius=0, op=)`, `vmask_bezier([((ix,iy),(ax,ay),(ox,oy)), ...], closed=true, op=)`.\n- Attach to any raster, fill, shape, or adjustment layer: `layer | vmask([sp1, sp2], invert=false, even_odd=false)` (saved as 26-byte 8.24 fixed-point PSD `vmsk` records).\n- Advanced PSD compositing flags: `layer | clip_group(true|false)` (`clbl`), `layer | knockout(\"none\"|\"shallow\"|\"deep\")` (`knko`), `layer | color_tag(\"red\")` (`lclr`).")),
-        "text" => Ok(Cow::Borrowed("Text & GIMP Font Factory topic:\n- `text(str, font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false)`\n- `badge_pill(str, bg=, fg=, stroke=, size=16, pad=(14,6))` | String concat: `\"#\" + str(i)`.\n- Query system fonts via `inspect(topic=\"fonts\", filter=\"...\")` (or `kalque fonts [filter]`).\n- `font=` accepts: semantic aliases (`\"cjk\"`/`\"cjk-sans\"`, `\"cjk-serif\"`, `\"cjk-kai\"`, `\"sans\"`, `\"serif\"`, `\"mono\"`), English or localized family names (`\"Microsoft YaHei\"`, `\"微软雅黑\"`, `\"SimHei\"`, `\"Arial\"`), PostScript names, or `.ttf`/`.otf`/`.ttc` paths, with automatic per-glyph CJK fallback & synthetic bold/italic.")),
+        "text" => Ok(Cow::Borrowed("Text, Inline Spans, Vertical CJK, Text-on-Path & GIMP Font Factory topic:\n- `text(\"str\"|[spans], font=\"cjk\", size=32, weight=700, color=\"#fff\", max_w=520, line_h=1.2, align=\"left\"|\"center\"|\"right\", italic=false, letter_spacing=0.0, vertical=false, underline=false, strike=false, path=)`\n- Multi-style inline spans (exports single multi-run Adobe `TySh` PSD layer!): `rich_text([span(\"NEW \", color=\"#38bdf8\", size=36, letter_spacing=3), span(\"Kalque\", color=\"#fff\", underline=true)], max_w=520)`\n- Vertical East Asian layout (`WritingDirection=2`): `text(\"竖排排版，标点自动旋转（测试）\", vertical=true, letter_spacing=4, line_h=1.35)`\n- Text along Bezier/Arc/Spline path: `text_path(\"CURVED BADGE TEXT\", arc((300,300), 140, -150, -30), size=24, letter_spacing=3, align=\"center\")` or `text(...) | on_path(path, align=\"center\", offset=0)`\n- `badge_pill(str, bg=, fg=, stroke=, size=16, pad=(14,6))` | Query fonts via `inspect(topic=\"fonts\", filter=\"...\")`.")),
         "mask" => Ok(Cow::Borrowed("Mask & Clipping topic:\n1. Alpha mask: `_m = rect(w,h,radius=24)` -> `layer | mask(_m, invert=false, feather=8)`\n2. Vector mask: `layer | vmask(vmask_rect(16, 16, 200, 120, radius=20))`\n3. Non-destructive Clipping Mask: `photo | clip_to(card_bg)` constrains `photo` strictly to `card_bg` alpha silhouette while preserving `card_bg` below (saved with PSD clipping byte=1).")),
         "group" => Ok(Cow::Borrowed("Group & Macro topic:\n- `card = group([bg, photo | clip_to(bg), label], isolated=false) | move(dx, dy) | shadow(...)`\n- `isolated=false` (default when opacity=1 & blend=normal): Pass-Through group; `isolated=true`: composites children in isolated buffer first.\n- Macros & Comprehensions: `def make_card(i, title=\"Card\") = group([...]) | move(i * 340, 0)` then `cards = [make_card(i, labels[i]) for i in range(3)]`.")),
-        "paint" => Ok(Cow::Borrowed("Paint & Smudge topic:\n- Brush: `brush(...)` or custom texture/stamp `brush_tex(\"tip.png|svg|webp|gbr\", r=24, spacing=0.22, angle=0, follow=true, alpha_mask=false, jitter=0.05, seed=1)`\n- Paths: line((x0,y0),(x1,y1)), spline([(x,y),...]), bezier(p0,c1,c2,p3), arc((cx,cy),r,a0,a1), along_alpha(side=\"all\"|\"top_left\", offset=-2)\n- Tools: `stroke(...)`, `smudge(...)` (Accum_t = rate*Accum_{t-1} + (1-rate)*I_under), `heal(...)` / `heal_line(...)` (500-iter SOR Poisson Laplace), `clone(...)`, `dodge(...)`, `burn(...)`, `convolve(...)`, `erase(...)`.")),
+        "paint" => Ok(Cow::Borrowed("Paint, Pixel-Art Pencil, Line-Art Fill & Brush Dynamics topic:\n- Brush & Dynamics: `brush(...)`, `brush_tex(...)`, `dynamics(\"pressure\"|\"calligraphy\"|\"watercolor\"|\"fade\"|\"scatter\", pressure_size=0.8, velocity_size=-0.4, direction_angle=true, color_stops=[(0,\"#38bdf8\"),(1,\"#f472b6\")])`\n- Paths: `line(p0,p1)`, `spline(pts)`, `bezier(p0,c1,c2,p3)`, `arc((cx,cy),r,a0,a1)`, `along_alpha(side=\"all\", offset=-2)`\n- Symmetry: `sym=\"none\"|\"mirror_x\"|\"mirror_y\"|\"tiling\"|\"mandala:N\"`\n- Tools: `stroke(..., dynamics=)`, `pencil(path, r=0.5, pixel_perfect=true, color=, sym=, dynamics=)` (zero-AA 1-bit pixel-art pencil), `lineart_fill((x,y), color=, max_gap=16, grow=2, ref=ink_layer)` (gap-closing smart bucket fill), `quantize(colors=16, dither=\"floyd_steinberg\"|\"bayer4\"|\"atkinson\", palette=\"pico8\")`, `smudge(..., dynamics=)`, `heal(...)`, `heal_line(...)`, `clone(...)`, `dodge(...)`, `burn(...)`, `convolve(...)`, `erase(...)`.")),
         "psd" | "io" => Ok(Cow::Borrowed("PSD/PSB Complete 1:1 GIMP file-psd & 64-Bit PSB Export Engine topic:\n- 64-Bit Large Document PSB (up to `300,000x300,000` px) & PSD Export: `--out file.psb` / `--out file.psd` writes 8-byte `u64` section & channel lengths, 4-byte `u32` PackBits RLE scanline tables, `_BIG_KEYS` 64-bit tagged blocks, `Patt` VirtualMemoryArrayList patterns, and non-destructive `PtFl` pattern fill layers.\n- Full Layer Tree + Patterns + Smart Objects + Type Tool + Styles Import: `import_psd(\"design.psd|psb\", resize_canvas=true, include_hidden=true, extra_channels=false)` loads `Patt`/`Pat2`/`Pat3`, `PtFl` Pattern Fill layers, `lfx2` `patternFill`/`patternFillMulti`, `FrFX` `Ptrn` strokes, `vscg` `PtFl` vector shapes, `8BIM`/`8B64` & `MIB8`, `lsct` groups, `luni`, `TySh`/`Txt2`, `SoLd`/`lnk2`, all adjustment layers, `vmsk`/`vsms`, `SoCo`/`GdFl`, and Image Resources `1005`..`2999`.")),
         "fx" | "styles" => Ok(Cow::Borrowed("PSD Non-Destructive Layer Styles (`lfx2` / `lrFX`) & Patterns (`Patt` / `PtFl`) topic:\n- `define_pattern(\"name\", tile_layer, w=, h=, id=)` registers a `Patt` pattern; `pattern_fill(\"name\", scale=100, angle=0, phase=(0,0), align=true)` creates a non-destructive `PtFl` Pattern Fill layer.\n- `fill_opacity(0..1)` scales interior fill (`iOpa`) without fading styles.\n- Stackable `*Multi` ops: `fx_shadow(...)`, `fx_inner_shadow(...)`, `fx_stroke(size, color=, pos=\"outside\"|\"inside\"|\"center\", stops=, pattern=)`, `fx_color_overlay(...)`, `fx_grad_overlay(...)`, `fx_pattern_overlay(\"name\", opacity=, blend=, scale=, angle=, phase=)`.\n- Single-slot ops: `fx_outer_glow(...)`, `fx_inner_glow(..., center=true|false)`, `fx_bevel(...)`, `fx_satin(...)`, plus `bake_styles()`.")),
-        "select" => Ok(Cow::Borrowed("Selection & Matting topic:\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` & `color_cut(\"#hex\", tol=0.15)` knock out background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`.")),
+        "select" => Ok(Cow::Borrowed("Selection, Line-Art Smart Fill & Matting topic:\n- `lineart_fill((x,y), color=\"#38bdf8\", max_gap=16, thresh=0.30, grow=2, ref=ink_layer)` bridges hand-drawn line gaps automatically and expands beneath anti-aliased stroke fringes without bleeding.\n- `chroma_key(color=\"#00ff00\", tol=0.2, soft=0.08, despill=0.8)` removes green/blue screens with color-spill suppression.\n- `wand_cut((x,y), tol=0.12, feather=1.0)` & `color_cut(\"#hex\", tol=0.15)` knock out background; `magic_wand(...)` & `select_color(\"#hex\", tol=0.15)` output reusable alpha masks.\n- Morphology: `grow(px)`, `shrink(px)` (shaves fringe halos), `border(px, color=\"#fff\")`.")),
         "warp" => Ok(Cow::Borrowed("Perspective & Liquify Warp topic:\n- `perspective([(x0,y0), (x1,y1), (x2,y2), (x3,y3)])` solves exact 8-DOF homography mapping `[TL, TR, BR, BL]` onto 3D mockups.\n- `warp(path, r=36, strength=0.5, mode=\"push\"|\"bloat\"|\"pinch\"|\"swirl\")` applies fold-free inverse displacement field sculpting.\n- `resize(w=, h=, filter=\"lanczos\"|\"bilinear\")` defaults to crisp 2-pass Lanczos-3.")),
         other => {
             if let Some(sig) = op_usage_hint(other) {
                 Ok(Cow::Borrowed(sig))
             } else {
                 Err(format!(
-                    "Unknown spec topic or operator '{key}'. Available topics: all, ops, fonts, blend, color, adj, vmask, select, warp, text, mask, group, paint, psd, io, fx (or pass any of the 105 operator names)."
+                    "Unknown spec topic or operator '{key}'. Available topics: all, ops, fonts, blend, color, adj, vmask, select, warp, text, mask, group, paint, psd, io, fx (or pass any of the 120 operator names)."
                 ))
             }
         }
@@ -939,6 +977,8 @@ enum Val {
     List(Vec<Val>),
     Brush(BrushSpec),
     TexBrush(TextureBrushSpec),
+    Dynamics(PaintDynamicsSpec),
+    TextSpan(TextSpanSpec),
     Anchor(String),
     PathSpec(PathVal),
     VecSubpath(BezierSubpath),
@@ -1850,6 +1890,95 @@ impl<'a> EvalEnv<'a> {
                 let surf = TileSurface::new_filled(w, h, fill);
                 Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Raster, surf))))
             }
+            "noise_layer" => {
+                let w = args.num(0, "w", self.scene.current.width as f64)?.max(1.0) as u32;
+                let h = args.num(1, "h", self.scene.current.height as f64)?.max(1.0) as u32;
+                let kind = ProceduralNoiseKind::parse(&args.str_val(2, "kind", "perlin")?)?;
+                let scale = args.num(3, "scale", 32.0)? as f32;
+                let octaves = args.num(4, "octaves", 4.0)? as u32;
+                let persistence = args.num(5, "persistence", 0.5)? as f32;
+                let lacunarity = args.num(6, "lacunarity", 2.0)? as f32;
+                let seed = args.num(7, "seed", 1.0)? as u64;
+                let low = args.color(8, "low", Srgb8::BLACK.to_premul_linear())?;
+                let high = args.color(9, "high", Srgb8::WHITE.to_premul_linear())?;
+                let tileable = args.bool_val(10, "tileable", false)?;
+                let surf = render_procedural_noise_surface(
+                    w,
+                    h,
+                    kind,
+                    scale,
+                    octaves,
+                    persistence,
+                    lacunarity,
+                    seed,
+                    low,
+                    high,
+                    tileable,
+                );
+                Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Raster, surf))))
+            }
+            "dynamics" => {
+                let mut spec = if let Some(Val::Str(preset)) = args.get_pos_or_kw(0, "preset") {
+                    PaintDynamicsSpec::from_preset(preset)?
+                } else {
+                    PaintDynamicsSpec::default()
+                };
+                if let Some(v) = args.kw_only("pressure_size") {
+                    spec.pressure_size = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("pressure_opacity") {
+                    spec.pressure_opacity = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("pressure_hardness") {
+                    spec.pressure_hardness = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("velocity_size") {
+                    spec.velocity_size = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("velocity_opacity") {
+                    spec.velocity_opacity = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("fade_size") {
+                    spec.fade_size = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("fade_opacity") {
+                    spec.fade_opacity = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("fade_px") {
+                    spec.fade_px = val_as_f32(v)?.max(1.0);
+                }
+                if let Some(Val::Str(s)) = args.kw_only("fade_repeat") {
+                    spec.fade_repeat = FadeRepeat::parse(s)?;
+                }
+                if let Some(v) = args.kw_only("random_size") {
+                    spec.random_size = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("random_opacity") {
+                    spec.random_opacity = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("random_hardness") {
+                    spec.random_hardness = val_as_f32(v)?;
+                }
+                if let Some(v) = args.kw_only("random_angle") {
+                    spec.random_angle = val_as_f32(v)?;
+                }
+                if let Some(Val::Bool(b)) = args.kw_only("direction_angle") {
+                    spec.direction_angle = *b;
+                }
+                if let Some(v) = args.kw_only("scatter") {
+                    spec.scatter = val_as_f32(v)?.max(0.0);
+                }
+                if let Some(pc) = args.kw_only("pressure_curve") {
+                    spec.pressure_curve = val_as_pt_list(pc)?;
+                }
+                if let Some(cs) = args.kw_only("color_stops") {
+                    spec.color_stops = parse_color_stops_val(cs)?;
+                }
+                if let Some(Val::Str(src_s)) = args.kw_only("color_src") {
+                    spec.color_source = DynamicsSource::parse(src_s)?;
+                }
+                Ok(Val::Dynamics(spec))
+            }
             "rect" => {
                 let w = args.req_num(0, "w")? as u32;
                 let h = args.req_num(1, "h")? as u32;
@@ -1898,7 +2027,7 @@ impl<'a> EvalEnv<'a> {
                 let surf = render_gradient(w, h, kind.eq_ignore_ascii_case("radial"), from, to, &stops);
                 Ok(Val::LayerObj(Box::new(new_layer(LayerKind::Shape, surf))))
             }
-            "text" => {
+            "span" => {
                 let raw_text = args.str_val(0, "text", "")?;
                 let mut font = args.str_val(1, "font", "cjk")?;
                 if !font.is_empty() && is_sfnt_extension(Path::new(&font)) && !Path::new(&font).is_absolute() {
@@ -1910,13 +2039,150 @@ impl<'a> EvalEnv<'a> {
                 let size = args.num(2, "size", 32.0)? as f32;
                 let weight = args.num(3, "weight", 600.0)? as u16;
                 let color = args.color(4, "color", Srgb8::WHITE.to_premul_linear())?;
-                let max_w = args.kw_only("max_w").map(val_as_f32).transpose()?;
+                let italic = args.bool_val(5, "italic", false)?;
+                let underline = args.bool_val(6, "underline", false)?;
+                let strike = args.bool_val(7, "strike", false)?
+                    || args.kw_only("strikethrough").is_some_and(|v| matches!(v, Val::Bool(true)));
+                let letter_spacing = args
+                    .kw_only("letter_spacing")
+                    .or_else(|| args.kw_only("tracking"))
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or_else(|| args.num(8, "letter_spacing", 0.0).unwrap_or(0.0) as f32);
+                Ok(Val::TextSpan(TextSpanSpec {
+                    text: raw_text,
+                    font_name: font,
+                    px_size: size,
+                    weight,
+                    italic,
+                    underline,
+                    strikethrough: strike,
+                    color,
+                    letter_spacing,
+                }))
+            }
+            "rich_text" => {
+                let spans_arg = args
+                    .get_pos_or_kw(0, "spans")
+                    .ok_or_else(|| "rich_text() requires `[span(...), ...]` list as first argument".to_string())?;
+                let def_span = TextSpanSpec::default();
+                let spans = extract_span_specs(spans_arg, &def_span)?;
+                let max_ext = args
+                    .kw_only("max_w")
+                    .or_else(|| args.kw_only("max_h"))
+                    .map(val_as_f32)
+                    .transpose()?;
+                let line_h = args.num(2, "line_h", 1.22)? as f32;
+                let align = TextAlign::parse(&args.str_val(3, "align", "left")?)?;
+                let vertical = args.bool_val(4, "vertical", false)?;
+                let lyr = build_editable_psd_rich_text_layer(&spans, max_ext, line_h, align, vertical);
+                Ok(Val::LayerObj(Box::new(lyr)))
+            }
+            "text_path" => {
+                let mut font = args.str_val(2, "font", "cjk")?;
+                if !font.is_empty() && is_sfnt_extension(Path::new(&font)) && !Path::new(&font).is_absolute() {
+                    let candidate = self.base_dir.join(&font);
+                    if candidate.exists() {
+                        font = candidate.to_string_lossy().into_owned();
+                    }
+                }
+                let size = args.num(3, "size", 32.0)? as f32;
+                let weight = args.num(4, "weight", 600.0)? as u16;
+                let color = args.color(5, "color", Srgb8::WHITE.to_premul_linear())?;
+                let letter_spacing = args
+                    .kw_only("letter_spacing")
+                    .or_else(|| args.kw_only("tracking"))
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or_else(|| args.num(6, "letter_spacing", 0.0).unwrap_or(0.0) as f32);
+                let align = TextAlign::parse(&args.str_val(7, "align", "center")?)?;
+                let offset = args.num(8, "offset", 0.0)? as f32;
+                let baseline_shift = args.num(9, "baseline_shift", 0.0)? as f32;
+                let italic = args.bool_val(10, "italic", false)?;
+                let underline = args.bool_val(11, "underline", false)?;
+                let strike = args.bool_val(12, "strike", false)?;
+                let def_span = TextSpanSpec {
+                    text: String::new(),
+                    font_name: font,
+                    px_size: size,
+                    weight,
+                    italic,
+                    underline,
+                    strikethrough: strike,
+                    color,
+                    letter_spacing,
+                };
+                let first_arg = args
+                    .get_pos_or_kw(0, "text")
+                    .ok_or_else(|| "text_path() requires text string or `[span(...), ...]`".to_string())?;
+                let spans = extract_span_specs(first_arg, &def_span)?;
+                let dummy_surf = TileSurface::new(
+                    self.scene.current.width.max(1),
+                    self.scene.current.height.max(1),
+                );
+                let chains = extract_path_val_at(args, 1, "path", &dummy_surf)?;
+                let lyr = build_text_on_path_layer(&spans, &chains, align, offset, baseline_shift);
+                Ok(Val::LayerObj(Box::new(lyr)))
+            }
+            "text" => {
+                let mut font = args.str_val(1, "font", "cjk")?;
+                if !font.is_empty() && is_sfnt_extension(Path::new(&font)) && !Path::new(&font).is_absolute() {
+                    let candidate = self.base_dir.join(&font);
+                    if candidate.exists() {
+                        font = candidate.to_string_lossy().into_owned();
+                    }
+                }
+                let size = args.num(2, "size", 32.0)? as f32;
+                let weight = args.num(3, "weight", 600.0)? as u16;
+                let color = args.color(4, "color", Srgb8::WHITE.to_premul_linear())?;
+                let max_ext = args
+                    .kw_only("max_w")
+                    .or_else(|| args.kw_only("max_h"))
+                    .map(val_as_f32)
+                    .transpose()?;
                 let line_h = args.num(6, "line_h", 1.22)? as f32;
                 let align = TextAlign::parse(&args.str_val(7, "align", "left")?)?;
                 let italic = args.bool_val(8, "italic", false)?;
-                let lyr = build_editable_psd_text_layer(
-                    &raw_text, &font, size, weight, italic, color, max_w, line_h, align,
-                );
+                let letter_spacing = args
+                    .kw_only("letter_spacing")
+                    .or_else(|| args.kw_only("tracking"))
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or_else(|| args.num(9, "letter_spacing", 0.0).unwrap_or(0.0) as f32);
+                let vertical = args.bool_val(10, "vertical", false)?;
+                let underline = args.bool_val(11, "underline", false)?;
+                let strike = args.bool_val(12, "strike", false)?;
+                let def_span = TextSpanSpec {
+                    text: String::new(),
+                    font_name: font,
+                    px_size: size,
+                    weight,
+                    italic,
+                    underline,
+                    strikethrough: strike,
+                    color,
+                    letter_spacing,
+                };
+                let first_arg = args.get_pos_or_kw(0, "text").cloned().unwrap_or(Val::Str(String::new()));
+                let spans = extract_span_specs(&first_arg, &def_span)?;
+
+                if let Some(path_v) = args.kw_only("path") {
+                    let dummy_surf = TileSurface::new(
+                        self.scene.current.width.max(1),
+                        self.scene.current.height.max(1),
+                    );
+                    let chains = resolve_path_val(path_v, &dummy_surf)?;
+                    let offset = args.kw_only("offset").map(val_as_f32).transpose()?.unwrap_or(0.0);
+                    let baseline_shift = args
+                        .kw_only("baseline_shift")
+                        .map(val_as_f32)
+                        .transpose()?
+                        .unwrap_or(0.0);
+                    let lyr = build_text_on_path_layer(&spans, &chains, align, offset, baseline_shift);
+                    return Ok(Val::LayerObj(Box::new(lyr)));
+                }
+
+                let lyr = build_editable_psd_rich_text_layer(&spans, max_ext, line_h, align, vertical);
                 Ok(Val::LayerObj(Box::new(lyr)))
             }
             "adj_levels" => {
@@ -2290,6 +2556,94 @@ impl<'a> EvalEnv<'a> {
                 layer.surface = warped;
                 layer.x = ox;
                 layer.y = oy;
+            }
+            "on_path" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let align = TextAlign::parse(&args.str_val(1, "align", "center")?)?;
+                let offset = args.num(2, "offset", 0.0)? as f32;
+                let baseline_shift = args.num(3, "baseline_shift", 0.0)? as f32;
+                if let Some(spans) = layer
+                    .psd_meta
+                    .as_ref()
+                    .and_then(|m| m.text_info.as_ref())
+                    .map(|ti| ti.to_span_specs(1.0))
+                    .filter(|s| !s.is_empty())
+                {
+                    let res = render_text_along_path(&spans, &chains, align, offset, baseline_shift);
+                    layer.surface = res.output.surface;
+                    layer.x = res.offset_x;
+                    layer.y = res.offset_y;
+                    layer.telemetry.resolved_font = res.output.resolved_font;
+                    layer.telemetry.font_fallback_note = res.output.fallback_note;
+                    layer.telemetry.missing_glyphs = res.output.missing_glyphs;
+                } else {
+                    let (warped, ox, oy) = warp_surface_along_path(
+                        &layer.surface,
+                        &chains,
+                        align,
+                        offset,
+                        baseline_shift,
+                    );
+                    layer.surface = warped;
+                    layer.x = ox;
+                    layer.y = oy;
+                }
+            }
+            "lineart_fill" => {
+                let seeds_val = args
+                    .get_pos_or_kw(0, "seed")
+                    .ok_or_else(|| "lineart_fill() requires `(x, y)` or `[(x1,y1), ...]` seed argument".to_string())?;
+                let seeds: Vec<(i32, i32)> = match seeds_val {
+                    Val::Tuple(p) if p.len() == 2 && matches!(p[0], Val::Num(_)) => {
+                        vec![(val_as_f32(&p[0])?.round() as i32, val_as_f32(&p[1])?.round() as i32)]
+                    }
+                    other => val_as_pt_list(other)?
+                        .into_iter()
+                        .map(|(x, y)| (x.round() as i32, y.round() as i32))
+                        .collect(),
+                };
+                let fill_color = args.color(1, "color", Srgb8([56, 189, 248, 255]).to_premul_linear())?;
+                let max_gap = args.num(2, "max_gap", 16.0)?.max(0.0) as u32;
+                let thresh = args.num(3, "thresh", 0.30)? as f32;
+                let grow = args.num(4, "grow", 2.0)?.max(0.0) as u32;
+                let detect_mode = LineArtDetectMode::parse(&args.str_val(5, "mode", "auto")?)?;
+                let blend_mode = BlendMode::parse(&args.str_val(6, "blend", "normal")?)?;
+                let merged = args.bool_val(7, "merged", false)?;
+
+                let ref_surf_opt: Option<TileSurface> = if let Some(rv) = args.kw_only("ref") {
+                    Some(self.resolve_layer_surface_arg(rv, "ref")?)
+                } else if merged {
+                    Some(self.scene.flatten())
+                } else {
+                    None
+                };
+
+                if let Some(ref rsurf) = ref_surf_opt {
+                    lineart_bucket_fill(
+                        &mut layer.surface,
+                        rsurf,
+                        &seeds,
+                        fill_color,
+                        thresh,
+                        max_gap,
+                        grow,
+                        detect_mode,
+                        blend_mode,
+                    );
+                } else {
+                    let snap = layer.surface.clone();
+                    lineart_bucket_fill(
+                        &mut layer.surface,
+                        &snap,
+                        &seeds,
+                        fill_color,
+                        thresh,
+                        max_gap,
+                        grow,
+                        detect_mode,
+                        blend_mode,
+                    );
+                }
             }
             "magic_wand" => {
                 let seed = args.pair_f32(0, "seed", (0.0, 0.0))?;
@@ -2867,6 +3221,131 @@ impl<'a> EvalEnv<'a> {
                 let k = args.num(0, "k", 0.0)? as f32;
                 layer.surface = apply_temperature(&layer.surface, k);
             }
+            "threshold" => {
+                let low = args.num(0, "low", 0.5)? as f32;
+                let high = args.num(1, "high", if low > 1.001 { 255.0 } else { 1.0 })? as f32;
+                let channel = ThresholdChannel::parse(&args.str_val(2, "channel", "value")?)?;
+                layer.surface = apply_threshold(&layer.surface, low, high, channel);
+            }
+            "posterize" => {
+                let levels = args.num(0, "levels", 4.0)?.clamp(2.0, 256.0) as u32;
+                let quant_alpha = args.bool_val(1, "alpha", false)?;
+                layer.surface = apply_posterize(&layer.surface, levels, quant_alpha);
+            }
+            "quantize" => {
+                let colors = args.num(0, "colors", 16.0)?.clamp(2.0, 256.0) as usize;
+                let dither = IndexedDitherMode::parse(&args.str_val(1, "dither", "floyd_steinberg")?)?;
+                let custom_pal: Option<Vec<PremulRgba>> = match args.kw_only("palette") {
+                    None => None,
+                    Some(Val::Str(preset)) if preset.eq_ignore_ascii_case("auto") => None,
+                    Some(Val::Str(preset)) => Some(builtin_indexed_palette(preset).ok_or_else(|| {
+                        format!(
+                            "Unknown indexed palette preset '{preset}', expected auto|bw|gameboy|cga|pico8|sweetie16|web or ['#hex', ...]"
+                        )
+                    })?),
+                    Some(Val::List(items) | Val::Tuple(items)) => {
+                        let mut pal = Vec::with_capacity(items.len());
+                        for it in items {
+                            match it {
+                                Val::Str(s) => pal.push(Srgb8::parse(s)?.to_premul_linear()),
+                                other => {
+                                    return Err(format!(
+                                        "Palette list items must be '#hex' color strings, got {other:?}"
+                                    ))
+                                }
+                            }
+                        }
+                        if pal.is_empty() {
+                            return Err("quantize(palette=[...]) cannot be empty".to_string());
+                        }
+                        Some(pal)
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "quantize(palette=) expected preset string or list of '#hex' colors, got {other:?}"
+                        ))
+                    }
+                };
+                let amount = args.num(3, "amount", 1.0)? as f32;
+                let alpha_thresh = args.kw_only("alpha_thresh").map(val_as_f32).transpose()?;
+                layer.surface = quantize_indexed(
+                    &layer.surface,
+                    colors,
+                    custom_pal.as_deref(),
+                    dither,
+                    amount,
+                    alpha_thresh,
+                );
+            }
+            "noise" => {
+                let amt = args.num(0, "amount", args.kw_only("amt").and_then(|v| val_as_f32(v).ok()).map_or(0.15, f64::from))? as f32;
+                let kind = ProceduralNoiseKind::parse(&args.str_val(1, "kind", "perlin")?)?;
+                let scale = args.num(2, "scale", 24.0)? as f32;
+                let octaves = args.num(3, "octaves", 4.0)? as u32;
+                let seed = args.num(4, "seed", 1.0)? as u64;
+                let mono = args.bool_val(5, "mono", true)?;
+                let tileable = args.bool_val(6, "tileable", false)?;
+                layer.surface = apply_procedural_noise(
+                    &layer.surface,
+                    amt,
+                    kind,
+                    scale,
+                    octaves,
+                    seed,
+                    mono,
+                    tileable,
+                );
+            }
+            "median" => {
+                let r = args.num(0, "r", 2.0)?.clamp(0.0, 16.0) as u32;
+                let percentile = args.num(1, "percentile", 0.5)? as f32;
+                let shape = MedianNeighborhood::parse(&args.str_val(2, "shape", "circle")?)?;
+                layer.surface = apply_median_blur(&layer.surface, r, percentile, shape);
+            }
+            "offset" => {
+                let half = args.bool_val(4, "half", false)?;
+                let (dx, dy) = if half {
+                    (layer.surface.width as i32 / 2, layer.surface.height as i32 / 2)
+                } else {
+                    (args.num(0, "dx", 0.0)? as i32, args.num(1, "dy", 0.0)? as i32)
+                };
+                let fill = args.opt_color("fill")?;
+                let edge_mode = if let Some(Val::Str(es)) = args.kw_only("edge") {
+                    OffsetEdgeMode::parse(es, fill)?
+                } else if args.bool_val(2, "wrap", true)? {
+                    OffsetEdgeMode::Wrap
+                } else if let Some(fc) = fill {
+                    OffsetEdgeMode::Color(fc)
+                } else {
+                    OffsetEdgeMode::Transparent
+                };
+                layer.surface = apply_offset(&layer.surface, dx, dy, edge_mode);
+            }
+            "displace" => {
+                let map_val = args
+                    .get_pos_or_kw(0, "map")
+                    .ok_or_else(|| "displace() requires a displacement map layer as argument 1".to_string())?;
+                let map_surf = self.resolve_layer_surface_arg(map_val, "map")?;
+                let base_amt = args
+                    .kw_only("amount")
+                    .map(val_as_f32)
+                    .transpose()?
+                    .unwrap_or(20.0);
+                let amount_x = args.num(1, "amount_x", f64::from(base_amt))? as f32;
+                let amount_y = args.num(2, "amount_y", f64::from(amount_x))? as f32;
+                let mode = DisplaceMode::parse(&args.str_val(3, "mode", "cartesian")?)?;
+                let edge = OffsetEdgeMode::parse(&args.str_val(4, "edge", "clamp")?, None)?;
+                let center = args.num(5, "center", 0.5)? as f32;
+                layer.surface = apply_displace(
+                    &layer.surface,
+                    &map_surf,
+                    amount_x,
+                    amount_y,
+                    mode,
+                    edge,
+                    center,
+                );
+            }
             "blur" => {
                 let r = args.req_num(0, "r")? as f32;
                 layer.surface = gaussian_blur(&layer.surface, r);
@@ -2912,8 +3391,9 @@ impl<'a> EvalEnv<'a> {
                 let mode = BlendMode::parse(&args.str_val(3, "blend", "normal")?)?;
                 let taper = args.pair_f32(4, "taper", (0.0, 0.0))?;
                 let sym = SymmetryMode::parse(&args.str_val(5, "sym", "none")?)?;
+                let dyn_opt = extract_dynamics_arg(args, 6)?;
                 if let Some(Val::TexBrush(tex)) = args.get_pos_or_kw(1, "brush") {
-                    paint_texture_stroke(
+                    paint_texture_stroke_with_dynamics(
                         &mut layer.surface,
                         &chains,
                         tex,
@@ -2921,11 +3401,12 @@ impl<'a> EvalEnv<'a> {
                         mode,
                         taper,
                         sym,
+                        dyn_opt.as_ref(),
                         &mut layer.telemetry,
                     );
                 } else {
                     let brush = extract_brush_arg(args, 1)?;
-                    paint_stroke(
+                    paint_stroke_with_dynamics(
                         &mut layer.surface,
                         &chains,
                         brush,
@@ -2933,9 +3414,32 @@ impl<'a> EvalEnv<'a> {
                         mode,
                         taper,
                         sym,
+                        dyn_opt.as_ref(),
                         &mut layer.telemetry,
                     );
                 }
+            }
+            "pencil" => {
+                let chains = extract_path_arg(args, &layer.surface)?;
+                let brush = extract_pencil_brush_arg(args, 1)?;
+                let color = args.color(2, "color", Srgb8::WHITE.to_premul_linear())?;
+                let pixel_perfect = args.bool_val(3, "pixel_perfect", true)?;
+                let mode = BlendMode::parse(&args.str_val(4, "blend", "normal")?)?;
+                let taper = args.pair_f32(5, "taper", (0.0, 0.0))?;
+                let sym = SymmetryMode::parse(&args.str_val(6, "sym", "none")?)?;
+                let dyn_opt = extract_dynamics_arg(args, 7)?;
+                paint_pencil(
+                    &mut layer.surface,
+                    &chains,
+                    brush,
+                    color,
+                    mode,
+                    pixel_perfect,
+                    taper,
+                    sym,
+                    dyn_opt.as_ref(),
+                    &mut layer.telemetry,
+                );
             }
             "smudge" => {
                 let chains = extract_path_arg(args, &layer.surface)?;
@@ -2947,8 +3451,9 @@ impl<'a> EvalEnv<'a> {
                 let taper = args.pair_f32(6, "taper", (0.0, 0.0))?;
                 let sym = SymmetryMode::parse(&args.str_val(7, "sym", "none")?)?;
                 let no_erasing = args.bool_val(8, "no_erasing", false)?;
+                let dyn_opt = extract_dynamics_arg(args, 9)?;
                 let merged_surf = if merged { Some(self.scene.flatten()) } else { None };
-                paint_smudge(
+                paint_smudge_with_dynamics(
                     &mut layer.surface,
                     merged_surf.as_ref(),
                     &chains,
@@ -2959,6 +3464,7 @@ impl<'a> EvalEnv<'a> {
                     no_erasing,
                     taper,
                     sym,
+                    dyn_opt.as_ref(),
                     &mut layer.telemetry,
                 );
             }
@@ -3006,11 +3512,12 @@ impl<'a> EvalEnv<'a> {
         }
         if matches!(
             op,
-            "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "perspective"
-                | "chroma_key" | "wand_cut" | "color_cut" | "grow" | "shrink" | "border"
-                | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "vignette" | "grain"
-                | "blur" | "sharpen" | "shadow" | "stroke_out"
-                | "stroke" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
+            "fit" | "resize" | "crop" | "rot" | "rotate" | "flip" | "perspective" | "on_path"
+                | "chroma_key" | "wand_cut" | "color_cut" | "lineart_fill" | "grow" | "shrink" | "border"
+                | "levels" | "curves" | "color_balance" | "hsl" | "temp" | "threshold" | "posterize" | "quantize"
+                | "vignette" | "grain" | "noise" | "blur" | "sharpen" | "median" | "offset" | "displace"
+                | "shadow" | "stroke_out"
+                | "stroke" | "pencil" | "smudge" | "warp" | "heal" | "heal_line" | "clone" | "dodge" | "burn" | "convolve" | "erase"
         ) {
             if let Some(ref mut meta) = layer.psd_meta {
                 meta.pattern_fill = None;
@@ -3019,6 +3526,22 @@ impl<'a> EvalEnv<'a> {
             }
         }
         Ok(layer)
+    }
+
+    fn resolve_layer_surface_arg(&self, val: &Val, kw: &str) -> Result<TileSurface, String> {
+        match val {
+            Val::LayerObj(l) => Ok(l.surface.clone()),
+            Val::Str(name) => {
+                if let Some(Val::LayerObj(l)) = self.locals.get(name) {
+                    Ok(l.surface.clone())
+                } else if let Some(l) = self.scene.find_layer(name) {
+                    Ok(l.surface.clone())
+                } else {
+                    Err(format!("Layer '{name}' referenced by '{kw}' not found"))
+                }
+            }
+            other => Err(format!("Argument '{kw}' expected layer object or name, got {other:?}")),
+        }
     }
 }
 
@@ -3059,23 +3582,46 @@ fn build_editable_psd_text_layer(
     line_h: f32,
     align: TextAlign,
 ) -> Layer {
-    let rendered = render_text_block_styled(
-        raw_text, font, size, weight, italic, color, max_w, line_h, align,
-    );
-    let bold = weight >= 600;
-    let ps_font = rendered
-        .resolved_psname
-        .clone()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| resolve_postscript_font_name(raw_text, font, bold));
+    let sp = TextSpanSpec {
+        text: raw_text.to_string(),
+        font_name: font.to_string(),
+        px_size: size,
+        weight,
+        italic,
+        underline: false,
+        strikethrough: false,
+        color,
+        letter_spacing: 0.0,
+    };
+    build_editable_psd_rich_text_layer(&[sp], max_w, line_h, align, false)
+}
+
+fn build_editable_psd_rich_text_layer(
+    spans: &[TextSpanSpec],
+    max_extent: Option<f32>,
+    line_h: f32,
+    align: TextAlign,
+    vertical: bool,
+) -> Layer {
+    let rendered = render_rich_text_block(spans, max_extent, line_h, align, vertical);
+    let full_text: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let primary_size = spans.first().map_or(32.0, |s| s.px_size.max(6.0));
     let surf_w = f64::from(rendered.surface.width.max(1));
     let surf_h = f64::from(rendered.surface.height.max(1));
-    let ascent = f64::from(size) * 0.82;
+    let ascent = f64::from(primary_size) * 0.82;
 
-    let (box_bounds, tx, ty) = if let Some(mw) = max_w {
-        let bw = f64::from(mw).max(surf_w);
-        let bh = surf_h.max(f64::from(size * line_h));
-        (Some([0.0, 0.0, bw, bh]), 0.0, 0.0)
+    let (box_bounds, tx, ty) = if let Some(ext) = max_extent {
+        if vertical {
+            let bw = surf_w.max(f64::from(primary_size * line_h));
+            let bh = f64::from(ext).max(surf_h);
+            (Some([0.0, 0.0, bw, bh]), 0.0, 0.0)
+        } else {
+            let bw = f64::from(ext).max(surf_w);
+            let bh = surf_h.max(f64::from(primary_size * line_h));
+            (Some([0.0, 0.0, bw, bh]), 0.0, 0.0)
+        }
+    } else if vertical {
+        (None, 0.0, 0.0)
     } else {
         let tx0 = match align {
             TextAlign::Left => 0.0,
@@ -3085,11 +3631,42 @@ fn build_editable_psd_text_layer(
         (None, tx0, ascent)
     };
 
+    let mut runs = Vec::with_capacity(spans.len().max(1));
+    for (idx, sp) in spans.iter().enumerate() {
+        let bold = sp.weight >= 600;
+        let ps_font = rendered
+            .span_psnames
+            .get(idx)
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .or_else(|| rendered.resolved_psname.clone().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| resolve_postscript_font_name(&sp.text, &sp.font_name, bold));
+        let tracking = if sp.px_size > 1.0 {
+            ((sp.letter_spacing / sp.px_size) * 1000.0).round() as i32
+        } else {
+            0
+        };
+        runs.push(PsdTextStyleRun {
+            char_len: sp.text.chars().count().max(1),
+            font_name: ps_font,
+            font_size: sp.px_size,
+            bold,
+            italic: sp.italic,
+            underline: sp.underline,
+            strikethrough: sp.strikethrough,
+            fill_color: sp.color,
+            tracking,
+        });
+    }
+    if runs.is_empty() {
+        runs.push(PsdTextStyleRun::default());
+    }
+
     let mut lyr = new_layer(
         LayerKind::Text {
-            text: raw_text.to_string(),
-            lines: rendered.line_count,
-            font_size: size,
+            text: full_text.clone(),
+            lines: rendered.line_count.max(1),
+            font_size: primary_size,
         },
         rendered.surface,
     );
@@ -3099,26 +3676,140 @@ fn build_editable_psd_text_layer(
     let mut meta = PsdLayerMeta::default();
     meta.text_info = Some(PsdTextLayerInfo {
         transform: [1.0, 0.0, 0.0, 1.0, tx, ty],
-        text: raw_text.to_string(),
+        text: full_text,
         anti_alias: true,
         align,
         box_bounds,
-        runs: vec![PsdTextStyleRun {
-            char_len: raw_text.chars().count().max(1),
-            font_name: ps_font,
-            font_size: size,
-            bold,
-            italic,
-            underline: false,
-            strikethrough: false,
-            fill_color: color,
-        }],
+        runs,
         warp_style: Some("warpNone".to_string()),
         warp_value: 0.0,
         line_height_mult: line_h,
+        vertical,
     });
     lyr.psd_meta = Some(Box::new(meta));
     lyr
+}
+
+fn build_text_on_path_layer(
+    spans: &[TextSpanSpec],
+    chains: &[Vec<(f32, f32)>],
+    align: TextAlign,
+    offset: f32,
+    baseline_shift: f32,
+) -> Layer {
+    let full_text: String = spans.iter().map(|s| s.text.as_str()).collect();
+    let primary_size = spans.first().map_or(32.0, |s| s.px_size.max(6.0));
+    let res = render_text_along_path(spans, chains, align, offset, baseline_shift);
+    let mut lyr = new_layer(
+        LayerKind::Text {
+            text: full_text,
+            lines: 1,
+            font_size: primary_size,
+        },
+        res.output.surface,
+    );
+    lyr.x = res.offset_x;
+    lyr.y = res.offset_y;
+    lyr.telemetry.resolved_font = res.output.resolved_font;
+    lyr.telemetry.font_fallback_note = res.output.fallback_note;
+    lyr.telemetry.missing_glyphs = res.output.missing_glyphs;
+    lyr
+}
+
+fn extract_span_specs(val: &Val, defaults: &TextSpanSpec) -> Result<Vec<TextSpanSpec>, String> {
+    match val {
+        Val::Str(s) => {
+            let mut sp = defaults.clone();
+            sp.text = s.clone();
+            Ok(vec![sp])
+        }
+        Val::TextSpan(sp) => Ok(vec![sp.clone()]),
+        Val::List(items) | Val::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for it in items {
+                match it {
+                    Val::TextSpan(sp) => out.push(sp.clone()),
+                    Val::Str(s) => {
+                        let mut sp = defaults.clone();
+                        sp.text = s.clone();
+                        out.push(sp);
+                    }
+                    other => {
+                        return Err(format!(
+                            "Expected `span(...)` or string inside rich text list, got {other:?}"
+                        ))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        other => Err(format!("Expected text string or `[span(...), ...]` list, got {other:?}")),
+    }
+}
+
+fn resolve_path_val(val: &Val, surf: &TileSurface) -> Result<Vec<Vec<(f32, f32)>>, String> {
+    match val {
+        Val::PathSpec(ps) => Ok(ps.resolve(surf)),
+        Val::List(_) => Ok(vec![val_as_pt_list(val)?]),
+        other => Err(format!(
+            "Expected stroke/curve path (spline/line/bezier/arc/along_alpha), got {other:?}"
+        )),
+    }
+}
+
+fn extract_path_val_at(
+    args: &EvalArgs,
+    pos: usize,
+    kw: &str,
+    surf: &TileSurface,
+) -> Result<Vec<Vec<(f32, f32)>>, String> {
+    let v = args
+        .get_pos_or_kw(pos, kw)
+        .ok_or_else(|| format!("Missing required path argument '{kw}'"))?;
+    resolve_path_val(v, surf)
+}
+
+fn extract_dynamics_arg(args: &EvalArgs, pos: usize) -> Result<Option<PaintDynamicsSpec>, String> {
+    match args.kw_only("dynamics").or_else(|| {
+        match args.get_pos_or_kw(pos, "dynamics") {
+            Some(v @ Val::Dynamics(_)) => Some(v),
+            _ => None,
+        }
+    }) {
+        None => Ok(None),
+        Some(Val::Dynamics(d)) => Ok(Some(d.clone())),
+        Some(Val::Str(preset)) => Ok(Some(PaintDynamicsSpec::from_preset(preset)?)),
+        Some(other) => Err(format!(
+            "Argument 'dynamics' expected dynamics(...) or preset string, got {other:?}"
+        )),
+    }
+}
+
+fn extract_pencil_brush_arg(args: &EvalArgs, pos: usize) -> Result<BrushSpec, String> {
+    match args.get_pos_or_kw(pos, "brush") {
+        Some(Val::Brush(b)) => Ok(*b),
+        Some(Val::Num(r)) => Ok(BrushSpec {
+            radius: (*r as f32).max(0.25),
+            hardness: 1.0,
+            spacing: 0.10,
+            ..BrushSpec::default()
+        }),
+        None => {
+            let r = args
+                .kw_only("r")
+                .map(val_as_f32)
+                .transpose()?
+                .unwrap_or(0.5)
+                .max(0.25);
+            Ok(BrushSpec {
+                radius: r,
+                hardness: 1.0,
+                spacing: 0.10,
+                ..BrushSpec::default()
+            })
+        }
+        Some(other) => Err(format!("Expected brush(...) or radius for pencil(), got {other:?}")),
+    }
 }
 
 fn parse_rgb_triplet(opt: Option<&Val>) -> Result<[f32; 3], String> {
@@ -3631,30 +4322,32 @@ badge = rect(120, 72, radius=16, fill="#ffffff") | place(60, 54) | fx_pattern_ov
     }
 
     #[test]
-    fn all_105_operators_have_catalog_hint_and_gbnf_coverage() {
+    fn all_120_operators_have_catalog_hint_and_gbnf_coverage() {
         let top_level_fns = [
             "sin", "cos", "sqrt", "abs", "str", "range", "canvas", "guide", "global_light", "del",
-            "define_pattern", "pattern_fill", "import_psd", "group", "anchor", "brush", "line",
-            "spline", "bezier", "arc", "along_alpha", "open", "brush_tex", "layer", "rect",
-            "ellipse", "gradient", "text", "adj_levels", "adj_curves", "adj_hsl",
-            "adj_color_balance", "adj_channel_mixer", "adj_exposure", "adj_photo_filter",
-            "adj_black_white", "adj_invert", "vmask_ellipse", "vmask_rect", "vmask_bezier",
-            "badge_pill",
+            "define_pattern", "pattern_fill", "import_psd", "group", "anchor", "brush", "dynamics",
+            "line", "spline", "bezier", "arc", "along_alpha", "open", "brush_tex", "layer",
+            "noise_layer", "rect", "ellipse", "gradient", "text", "span", "rich_text", "text_path",
+            "adj_levels", "adj_curves", "adj_hsl", "adj_color_balance", "adj_channel_mixer",
+            "adj_exposure", "adj_photo_filter", "adj_black_white", "adj_invert", "vmask_ellipse",
+            "vmask_rect", "vmask_bezier", "badge_pill",
         ];
         let pipe_ops = [
-            "move", "translate", "named", "clip_to", "fit", "resize", "perspective", "magic_wand",
-            "wand_cut", "select_color", "color_cut", "chroma_key", "grow", "shrink", "border",
-            "color_balance", "vignette", "grain", "warp", "crop", "flip", "rot", "rotate", "place",
-            "below", "above", "beside", "inside", "opacity", "fill_opacity", "fx_shadow",
-            "fx_inner_shadow", "fx_outer_glow", "fx_inner_glow", "fx_stroke", "fx_color_overlay",
-            "fx_pattern_overlay", "fx_grad_overlay", "fx_bevel", "fx_satin", "bake_styles",
-            "blend", "clip_group", "knockout", "color_tag", "vmask", "mask", "levels", "curves",
-            "hsl", "temp", "blur", "sharpen", "shadow", "stroke_out", "stroke", "smudge", "heal",
-            "heal_line", "clone", "dodge", "burn", "convolve", "erase",
+            "move", "translate", "named", "clip_to", "fit", "resize", "perspective", "on_path",
+            "magic_wand", "wand_cut", "select_color", "color_cut", "chroma_key", "lineart_fill",
+            "grow", "shrink", "border", "color_balance", "vignette", "grain", "noise", "warp",
+            "crop", "flip", "rot", "rotate", "place", "below", "above", "beside", "inside",
+            "opacity", "fill_opacity", "fx_shadow", "fx_inner_shadow", "fx_outer_glow",
+            "fx_inner_glow", "fx_stroke", "fx_color_overlay", "fx_pattern_overlay",
+            "fx_grad_overlay", "fx_bevel", "fx_satin", "bake_styles", "blend", "clip_group",
+            "knockout", "color_tag", "vmask", "mask", "levels", "curves", "hsl", "temp",
+            "threshold", "posterize", "quantize", "blur", "sharpen", "median", "offset",
+            "displace", "shadow", "stroke_out", "stroke", "pencil", "smudge", "heal", "heal_line",
+            "clone", "dodge", "burn", "convolve", "erase",
         ];
-        assert_eq!(top_level_fns.len(), 41);
-        assert_eq!(pipe_ops.len(), 64);
-        assert_eq!(top_level_fns.len() + pipe_ops.len(), 105);
+        assert_eq!(top_level_fns.len(), 46);
+        assert_eq!(pipe_ops.len(), 74);
+        assert_eq!(top_level_fns.len() + pipe_ops.len(), 120);
 
         let all_cat = spec_topic("all").expect("topic=all");
         assert!(spec_topic("adj").expect("topic=adj").contains("adj_channel_mixer"));
@@ -3779,5 +4472,72 @@ missing_req = text("未知字体告警测试", font="NonExistentQuantumFont999",
                 report.warnings
             );
         }
+    }
+
+    #[test]
+    fn kalque_pipe_rich_text_vertical_text_path_paint_and_gegl_filters_work() {
+        let mut scene = CanvasScene::new();
+        let code = r##"
+canvas(480, 360, bg="#0b1020", safe=16)
+
+# 1. Procedural noise + GEGL displace + offset + median + posterize + threshold
+_disp_map = noise_layer(w=480, h=360, kind="perlin", scale=36, octaves=3, seed=9, tileable=true)
+tex_bg = rect(200, 140, radius=16, fill="#38bdf8")
+  | place(24, 24)
+  | noise(amount=0.18, kind="simplex", scale=20, seed=3)
+  | displace(_disp_map, amount_x=6, amount_y=6, mode="cartesian", edge="clamp")
+  | median(r=1, percentile=0.5)
+  | posterize(levels=5)
+  | offset(4, 4, wrap=true)
+
+# 2. Pixel-art 1px pencil + gap-closing lineart_fill + palette quantize
+_ink = layer(120, 120)
+  | pencil([(20, 20), (54, 20)], r=0.5, color="#ffffff", pixel_perfect=true)
+  | pencil([(64, 20), (100, 20), (100, 100), (20, 100), (20, 20)], r=0.5, color="#ffffff")
+sprite = layer(120, 120)
+  | lineart_fill((60, 60), color="#f43f5e", max_gap=16, grow=1, ref=_ink)
+  | stroke(line((25, 60), (95, 60)), brush=brush(r=6), dynamics=dynamics("calligraphy", color_stops=[(0,"#fbbf24"),(1,"#38bdf8")]))
+  | quantize(colors=8, dither="bayer4", palette="pico8")
+  | place(24, 200)
+
+# 3. Rich inline spans + vertical CJK + curved text_path
+rich_hdr = rich_text([
+    span("KALQUE ", size=26, weight=800, color="#38bdf8", letter_spacing=3),
+    span("v1.0 富文本", size=24, weight=600, color="#f8fafc", underline=true)
+], max_w=220) | place(240, 28)
+
+vert_poem = text("竖排排版（标点）\n无缝往返。", size=22, color="#e2e8f0", letter_spacing=3, vertical=true)
+  | place(380, 110)
+
+arch_lbl = text_path("GIMP 3 PARITY", arc((260, 250), 72, -150, -30), size=18, color="#fbbf24", letter_spacing=2, align="center")
+"##;
+        let report = eval_script(&mut scene, code, Path::new("."), false).expect("v10 pipe script");
+        assert_eq!(report.visible_layers, 5);
+
+        let psd = kalque_core::encode_psd_bytes(&scene);
+        let doc = kalque_core::decode_psd_bytes(&psd, Path::new("v10_all.psd")).expect("decode v10_all.psd");
+        let rich_ti = doc
+            .find_layer_by_path("rich_hdr")
+            .unwrap()
+            .psd_meta
+            .as_ref()
+            .unwrap()
+            .text_info
+            .as_ref()
+            .unwrap();
+        assert_eq!(rich_ti.runs.len(), 2);
+        assert!(rich_ti.runs[0].tracking > 50);
+        assert!(rich_ti.runs[1].underline);
+
+        let vert_ti = doc
+            .find_layer_by_path("vert_poem")
+            .unwrap()
+            .psd_meta
+            .as_ref()
+            .unwrap()
+            .text_info
+            .as_ref()
+            .unwrap();
+        assert!(vert_ti.vertical);
     }
 }

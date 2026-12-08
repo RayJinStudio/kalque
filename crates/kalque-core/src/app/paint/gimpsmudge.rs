@@ -2,10 +2,11 @@
 //! Stateful pickup-buffer wet smudge brush (`accum = rate * accum + (1 - rate) * canvas`) in straight linear RGBA.
 
 use super::gimppaintcore_stroke::{
-    brush_mask, expand_symmetry, resample_arc_length, taper_factor, BrushSpec, PaintTelemetry,
-    SymmetryMode,
+    brush_mask, compute_sample_kinematics, expand_symmetry, resample_arc_length, taper_factor,
+    BrushSpec, PaintTelemetry, Rng64, SymmetryMode,
 };
 use crate::app::core::gimpbuffer::TileSurface;
+use crate::app::core::gimpdynamics::PaintDynamicsSpec;
 use crate::app::operations::layer_modes::PremulRgba;
 
 /// Exact `gimp_gegl_smudge_with_paint_blend` (`app/gegl/gimp-gegl-loops.cc`):
@@ -51,16 +52,51 @@ pub fn paint_smudge(
     sym: SymmetryMode,
     telemetry: &mut PaintTelemetry,
 ) {
+    paint_smudge_with_dynamics(
+        surf,
+        merged_ref,
+        chains,
+        brush,
+        rate,
+        flow,
+        brush_color,
+        no_erasing,
+        taper,
+        sym,
+        None,
+        telemetry,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_smudge_with_dynamics(
+    surf: &mut TileSurface,
+    merged_ref: Option<&TileSurface>,
+    chains: &[Vec<(f32, f32)>],
+    brush: BrushSpec,
+    rate: f32,
+    flow: f32,
+    brush_color: Option<PremulRgba>,
+    no_erasing: bool,
+    taper: (f32, f32),
+    sym: SymmetryMode,
+    dynamics: Option<&PaintDynamicsSpec>,
+    telemetry: &mut PaintTelemetry,
+) {
+    let w_i = surf.width as i32;
+    let h_i = surf.height as i32;
+    if w_i <= 0 || h_i <= 0 {
+        return;
+    }
+    let wrap_tiling = matches!(sym, SymmetryMode::Tiling);
     let rate_c = rate.clamp(0.0, 1.0);
     let flow_c = flow.clamp(0.0, 1.0);
     let all_chains = expand_symmetry(chains, surf.width, surf.height, sym);
-    let ang = brush.angle_deg.to_radians();
-    let (cos_a, sin_a) = (ang.cos(), ang.sin());
-    let ir = brush.radius.ceil() as i32 + 1;
+    let base_ang = brush.angle_deg.to_radians();
+    let ir = (brush.radius * 1.5).ceil().max(brush.radius.ceil()) as i32 + 1;
     let dim = (ir * 2 + 1) as usize;
     let step = (2.0 * brush.radius * brush.spacing.max(0.01)).max(0.75);
-    let bc_straight = brush_color.map(PremulRgba::to_straight_linear);
-    let brush_a = bc_straight.map_or(0.0, |c| flow_c * c[3]);
+    let mut rng = Rng64::new(brush.seed);
 
     for ch in &all_chains {
         telemetry.spine_preview.push(ch.clone());
@@ -68,7 +104,8 @@ pub fn paint_smudge(
         if samples.is_empty() {
             continue;
         }
-        // Initialize straight-linear RGBA accumulator under initial painthit (`gimp_smudge_start`)
+        let kin = compute_sample_kinematics(&samples, ch);
+
         let mut accum = vec![[0.0_f32; 4]; dim * dim];
         let (sx0, sy0, _) = samples[0];
         let src_pick = merged_ref.unwrap_or(surf);
@@ -80,21 +117,50 @@ pub fn paint_smudge(
             }
         }
 
-        for &(sx, sy, u) in &samples[1..] {
+        for (s_idx, &(sx, sy, u)) in samples.iter().enumerate().skip(1) {
             let tf = taper_factor(u, taper);
-            let r = (brush.radius * tf).max(0.5);
+            let (dist_px, vel, tangent_rad) = kin[s_idx];
+            let dyn_eval = dynamics.map_or_else(Default::default, |d| {
+                d.evaluate(
+                    u,
+                    dist_px,
+                    vel,
+                    tangent_rad,
+                    brush.hardness,
+                    [rng.next_f32(), rng.next_f32(), rng.next_f32(), rng.next_f32()],
+                )
+            });
+
+            let r = (brush.radius * tf * dyn_eval.size_mult).max(0.5);
+            let hard = dyn_eval.hardness_override.unwrap_or(brush.hardness);
+            let ang = base_ang + dyn_eval.angle_offset_rad;
+            let (cos_a, sin_a) = (ang.cos(), ang.sin());
+            let active_bc = dyn_eval.color_override.or(brush_color).map(PremulRgba::to_straight_linear);
+            let brush_a = active_bc.map_or(0.0, |c| flow_c * c[3]);
+            let op_scale = (tf * dyn_eval.opacity_mult).clamp(0.0, 1.0);
+
             for ay in 0..dim {
                 let off_y = (ay as i32 - ir) as f32;
-                let py = (sy + off_y).round() as i32;
-                if py < 0 || py >= surf.height as i32 {
+                let raw_py = (sy + off_y).round() as i32;
+                let py = if wrap_tiling {
+                    raw_py.rem_euclid(h_i)
+                } else if raw_py < 0 || raw_py >= h_i {
                     continue;
-                }
+                } else {
+                    raw_py
+                };
+
                 for ax in 0..dim {
                     let off_x = (ax as i32 - ir) as f32;
-                    let px = (sx + off_x).round() as i32;
-                    if px < 0 || px >= surf.width as i32 {
+                    let raw_px = (sx + off_x).round() as i32;
+                    let px = if wrap_tiling {
+                        raw_px.rem_euclid(w_i)
+                    } else if raw_px < 0 || raw_px >= w_i {
                         continue;
-                    }
+                    } else {
+                        raw_px
+                    };
+
                     let idx = ay * dim + ax;
                     let under_premul = surf.get(px, py);
                     let canvas_px = if let Some(mref) = merged_ref {
@@ -103,7 +169,6 @@ pub fn paint_smudge(
                         under_premul.to_straight_linear()
                     };
 
-                    // Step 1: `gimp_gegl_smudge_with_paint_blend(accum, rate, canvas, 1 - rate, accum, no_erasing)`
                     let next_acc = gimp_smudge_blend_straight(
                         accum[idx],
                         rate_c,
@@ -113,13 +178,12 @@ pub fn paint_smudge(
                     );
                     accum[idx] = next_acc;
 
-                    let mask_w = brush_mask(off_x, off_y, r, brush.hardness, brush.aspect, cos_a, sin_a);
+                    let mask_w = brush_mask(off_x, off_y, r, hard, brush.aspect, cos_a, sin_a);
                     if mask_w <= 1e-4 {
                         continue;
                     }
 
-                    // Step 2: `gimp_gegl_smudge_with_paint_blend(brush_color, flow, accum, 1 - flow, paint, no_erasing)`
-                    let paint_straight = match (bc_straight, brush_a > 1e-6) {
+                    let paint_straight = match (active_bc, brush_a > 1e-6) {
                         (Some(bc), true) => {
                             gimp_smudge_blend_straight(bc, flow_c, next_acc, 1.0 - flow_c, no_erasing)
                         }
@@ -132,9 +196,8 @@ pub fn paint_smudge(
                         paint_straight[3],
                     );
 
-                    // Step 3: `gimp_brush_core_replace_canvas` (`gimp:replace` in UNION mode == premul lerp!)
                     let prev_alpha = under_premul.0[3];
-                    let out = under_premul.lerp(paint_premul, (mask_w * tf).clamp(0.0, 1.0));
+                    let out = under_premul.lerp(paint_premul, (mask_w * op_scale).clamp(0.0, 1.0));
                     if prev_alpha > 0.95 && out.0[3] < 0.5 {
                         telemetry.tear_pixels += 1;
                     }
@@ -145,4 +208,3 @@ pub fn paint_smudge(
         }
     }
 }
-

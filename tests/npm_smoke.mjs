@@ -116,6 +116,62 @@ assert.ok(importSummary.includes("矢量圆环") && importSummary.includes("vmas
 assert.ok(importSummary.includes("adj:hue2"), `Expected appended hue2 layer: ${importSummary}`);
 sess2.dispose();
 
+// 1d. Test all 3 new GIMP feature sets in WASM:
+//     (1) Rich inline `span`s, `letter_spacing` (`Tracking`), `vertical=true` (`WritingDirection=2`) & curved `text_path` / `on_path`
+//     (2) 1-bit pixel-art `pencil`, gap-closing `lineart_fill`, `dynamics(...)`, and CIE Lab / retro `quantize`
+//     (3) GEGL `noise_layer`, `noise`, `offset`, `displace`, `median`, `threshold`, and `posterize`
+const sessNew = kalque.createSession();
+const newSummary = sessNew.eval(`
+  canvas(480, 360, bg="#0b1020", safe=16)
+
+  _dmap = noise_layer(w=480, h=360, kind="perlin", scale=32, octaves=3, seed=7, tileable=true)
+  gegl_card = rect(180, 120, radius=14, fill="#38bdf8")
+    | place(24, 24)
+    | noise(amount=0.16, kind="worley", scale=18, seed=5)
+    | displace(_dmap, amount_x=5, amount_y=5, mode="cartesian", edge="clamp")
+    | median(r=1, percentile=0.5)
+    | posterize(levels=4)
+    | offset(6, 6, wrap=true)
+
+  _thresh_probe = noise_layer(w=48, h=48, kind="simplex", scale=12, seed=2) | threshold(0.5)
+
+  _ink = layer(110, 110)
+    | pencil([(16, 16), (48, 16)], r=0.5, color="#ffffff", pixel_perfect=true)
+    | pencil([(58, 16), (94, 16), (94, 94), (16, 94), (16, 16)], r=0.5, color="#ffffff")
+  pixel_art = layer(110, 110)
+    | lineart_fill((55, 55), color="#f43f5e", max_gap=16, grow=1, ref=_ink)
+    | stroke(line((24, 55), (86, 55)), brush=brush(r=5), dynamics=dynamics("calligraphy", color_stops=[(0,"#fbbf24"),(1,"#38bdf8")]))
+    | quantize(colors=8, dither="bayer4", palette="pico8", alpha_thresh=0.5)
+    | place(24, 210)
+
+  富文本标题 = rich_text([
+    span("GIMP ", size=24, weight=800, color="#38bdf8", letter_spacing=3),
+    span("富文本混排", size=22, weight=600, color="#f8fafc", underline=true)
+  ], max_w=210) | place(230, 28)
+
+  竖排诗句 = text("竖排文字（测试）\n第二列。", size=20, color="#e2e8f0", letter_spacing=3, vertical=true)
+    | place(370, 110)
+
+  弧形徽章 = text_path("CURVED PATH", arc((255, 255), 64, -150, -30), size=16, color="#fbbf24", letter_spacing=2, align="center")
+`, { strict: false });
+assert.ok(newSummary.includes("OVF=0.0%"), `Expected 0% overflow in new feature suite: ${newSummary}`);
+assert.ok(newSummary.includes("富文本标题") && newSummary.includes("竖排诗句") && newSummary.includes("弧形徽章"));
+
+// Verify PSD round-trip of multi-run `TySh`, `Tracking`, and `vertical=true` (`WritingDirection=2`)!
+const newPsd = sessNew.exportBytes("psd");
+const newPng = sessNew.exportBytes("png");
+assert.ok(newPng.length > 1500, "Expected non-trivial rendered PNG output");
+kalque.putAsset("new_features_rt.psd", newPsd);
+sessNew.dispose();
+
+const sessNewReload = kalque.createSession();
+const newReloadSum = sessNewReload.eval('import_psd("new_features_rt.psd")', { strict: false });
+assert.ok(
+  newReloadSum.includes("富文本标题") && newReloadSum.includes("竖排诗句") && newReloadSum.includes("pixel_art"),
+  `Expected PSD round-trip to preserve rich & vertical text layers: ${newReloadSum}`
+);
+sessNewReload.dispose();
+
 // 2. Test `kalque mcp` (`bin/kalque.mjs mcp`) AND `bin/kalque-mcp.mjs` over live stdio JSON-RPC
 const mcpSubcmdProc = spawn(process.execPath, ["bin/kalque.mjs", "mcp"], { stdio: ["pipe", "pipe", "pipe"] });
 let subcmdStderr = "";
@@ -178,7 +234,7 @@ const catResp = await sendRpc({
   params: { name: "inspect", arguments: { topic: "all" } },
 });
 assert.equal(catResp.result.isError, false);
-assert.ok(catResp.result.content[0].text.includes("105 Built-Ins"));
+assert.ok(catResp.result.content[0].text.includes("120 Built-Ins"));
 
 const opResp = await sendRpc({
   jsonrpc: "2.0",

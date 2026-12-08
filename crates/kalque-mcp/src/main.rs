@@ -57,7 +57,7 @@ fn tools_schema() -> Value {
                     "topic": {
                         "type": "string",
                         "enum": ["all", "ops", "fonts", "blend", "color", "adj", "vmask", "select", "warp", "text", "mask", "group", "paint", "psd", "io", "fx"],
-                        "description": "Pass 'all' for full 105-operator catalog, 'fonts' for available system fonts, or a domain topic."
+                        "description": "Pass 'all' for full 120-operator catalog, 'fonts' for available system fonts, or a domain topic."
                     },
                     "filter": { "type": "string", "description": "Optional substring or |-separated filter when topic='fonts' (e.g. 'cjk', 'serif', 'kai|song')." },
                     "op": { "type": "string", "description": "Exact signature lookup for any single operator (e.g. 'fx_stroke', 'adj_curves')." },

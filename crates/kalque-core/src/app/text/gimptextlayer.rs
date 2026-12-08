@@ -1,10 +1,10 @@
 //! 1:1 port of GIMP `app/text/gimptextlayer.c`:
 //! `PsdTextStyleRun`, `PsdTextLayerInfo`, and 2x3 affine multi-run rich text layer rasterizer (`render_psd_text_layer`).
 
-use super::gimptextlayout::{render_text_block_styled, TextAlign};
+use super::gimptextlayout::{render_rich_text_block, TextAlign, TextSpanSpec};
 use crate::app::core::gimpbuffer::TileSurface;
 use crate::app::core::gimpdrawable_transform::perspective_warp;
-use crate::app::operations::layer_modes::{BlendMode, PremulRgba, Srgb8};
+use crate::app::operations::layer_modes::{PremulRgba, Srgb8};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PsdTextStyleRun {
@@ -16,6 +16,24 @@ pub struct PsdTextStyleRun {
     pub underline: bool,
     pub strikethrough: bool,
     pub fill_color: PremulRgba,
+    /// Adobe ATE `Tracking` in 1/1000 em (`letter_spacing_px = (tracking as f32 / 1000.0) * font_size`).
+    pub tracking: i32,
+}
+
+impl Default for PsdTextStyleRun {
+    fn default() -> Self {
+        Self {
+            char_len: 1,
+            font_name: "NotoSans-Regular".to_string(),
+            font_size: 24.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            fill_color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+            tracking: 0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +55,8 @@ pub struct PsdTextLayerInfo {
     pub warp_value: f64,
     /// Line-height multiplier (`1.22` default auto-leading; custom `line_h` maps to ATE `Leading`).
     pub line_height_mult: f32,
+    /// East Asian vertical writing direction (`Ornt == "Vrtc"` / `WritingDirection == 2`).
+    pub vertical: bool,
 }
 
 impl Default for PsdTextLayerInfo {
@@ -51,6 +71,7 @@ impl Default for PsdTextLayerInfo {
             warp_style: None,
             warp_value: 0.0,
             line_height_mult: 1.22,
+            vertical: false,
         }
     }
 }
@@ -61,11 +82,80 @@ impl PsdTextLayerInfo {
         let sy = self.transform[1].hypot(self.transform[3]) as f32;
         (base * if sy > 1e-4 { sy } else { 1.0 }).max(6.0)
     }
+
+    /// Convert `PsdTextLayerInfo` runs into `Vec<TextSpanSpec>` at a given `pre_scale`.
+    pub fn to_span_specs(&self, pre_scale: f32) -> Vec<TextSpanSpec> {
+        let chars: Vec<char> = self.text.chars().collect();
+        if chars.is_empty() {
+            return Vec::new();
+        }
+        if self.runs.is_empty() {
+            return vec![TextSpanSpec {
+                text: self.text.clone(),
+                font_name: String::new(),
+                px_size: (24.0 * pre_scale).clamp(6.0, 512.0),
+                weight: 400,
+                italic: false,
+                underline: false,
+                strikethrough: false,
+                color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
+                letter_spacing: 0.0,
+            }];
+        }
+
+        let mut spans = Vec::with_capacity(self.runs.len());
+        let mut cursor = 0_usize;
+        for r in &self.runs {
+            if cursor >= chars.len() {
+                break;
+            }
+            let take = r.char_len.min(chars.len() - cursor);
+            if take == 0 {
+                continue;
+            }
+            let sub: String = chars[cursor..cursor + take].iter().collect();
+            cursor += take;
+            if sub.is_empty() {
+                continue;
+            }
+            let px_sz = (r.font_size * pre_scale).clamp(6.0, 512.0);
+            let ls_px = (r.tracking as f32 / 1000.0) * px_sz;
+            spans.push(TextSpanSpec {
+                text: sub,
+                font_name: r.font_name.clone(),
+                px_size: px_sz,
+                weight: if r.bold { 700 } else { 400 },
+                italic: r.italic,
+                underline: r.underline,
+                strikethrough: r.strikethrough,
+                color: r.fill_color,
+                letter_spacing: ls_px,
+            });
+        }
+        if cursor < chars.len() {
+            let tail: String = chars[cursor..].iter().collect();
+            let r = self.runs.last().unwrap();
+            let px_sz = (r.font_size * pre_scale).clamp(6.0, 512.0);
+            let ls_px = (r.tracking as f32 / 1000.0) * px_sz;
+            spans.push(TextSpanSpec {
+                text: tail,
+                font_name: r.font_name.clone(),
+                px_size: px_sz,
+                weight: if r.bold { 700 } else { 400 },
+                italic: r.italic,
+                underline: r.underline,
+                strikethrough: r.strikethrough,
+                color: r.fill_color,
+                letter_spacing: ls_px,
+            });
+        }
+        spans
+    }
 }
 
-
 /// Reconstruct a crisp rasterized `TileSurface` + canvas `(x, y)` from `PsdTextLayerInfo`
-/// (honoring multi-style runs, underline/strikethrough, paragraph justification, and full 2x3 `[xx, xy, yx, yy, tx, ty]` affine transform!).
+/// (honoring multi-style runs, `Tracking`, vertical writing direction, underline/strikethrough,
+/// paragraph justification, and full 2x3 `[xx, xy, yx, yy, tx, ty]` affine transform!).
 pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32, usize) {
     if info.text.trim().is_empty() {
         return (
@@ -77,117 +167,39 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
     }
 
     let [xx, xy, yx, yy, tx, ty] = info.transform;
-    // Extract uniform/vertical scale so we rasterize glyphs natively at target pixel density before applying rotation/shear!
     let sx = xx.hypot(xy).max(1e-4);
     let sy = yx.hypot(yy).max(1e-4);
     let pre_scale = sx.max(sy);
 
-    let max_box_w = info
+    let max_box_extent = info
         .box_bounds
-        .map(|[l, _, r, _]| ((r - l) * sx) as f32)
-        .filter(|&w| w > 12.0);
+        .map(|[l, t, r, b]| {
+            if info.vertical {
+                ((b - t) * sy) as f32
+            } else {
+                ((r - l) * sx) as f32
+            }
+        })
+        .filter(|&ext| ext > 12.0);
 
-    // Split `info.text` across style runs (`create_text_markup` in GIMP `psd-load.c` lines 2283–2403)
-    let chars: Vec<char> = info.text.chars().collect();
-    let local_surface = if info.runs.len() <= 1 {
-        let r = info.runs.first().cloned().unwrap_or(PsdTextStyleRun {
-            char_len: chars.len(),
-            font_name: String::new(),
-            font_size: 24.0,
-            bold: false,
-            italic: false,
-            underline: false,
-            strikethrough: false,
-            fill_color: Srgb8([0, 0, 0, 255]).to_premul_linear(),
-        });
-        let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
-        let weight = if r.bold { 700 } else { 400 };
-        let mut out = render_text_block_styled(
-            &info.text,
-            &r.font_name,
-            px_sz,
-            weight,
-            r.italic,
-            r.fill_color,
-            max_box_w,
-            info.line_height_mult.clamp(0.8, 4.0),
-            info.align,
-        );
-        decorate_text_run(&mut out.surface, px_sz, r.underline, r.strikethrough, r.fill_color);
-        (out.surface, out.line_count)
-    } else {
-        // Multi-run horizontal/multiline composition
-        let mut cursor_char = 0_usize;
-        let mut pieces: Vec<(TileSurface, f32)> = Vec::new();
-        for r in &info.runs {
-            if cursor_char >= chars.len() {
-                break;
-            }
-            let take = r.char_len.min(chars.len() - cursor_char);
-            if take == 0 {
-                continue;
-            }
-            let sub_text: String = chars[cursor_char..cursor_char + take].iter().collect();
-            cursor_char += take;
-            if sub_text.is_empty() {
-                continue;
-            }
-            let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
-            let weight = if r.bold { 700 } else { 400 };
-            let mut piece = render_text_block_styled(
-                &sub_text,
-                &r.font_name,
-                px_sz,
-                weight,
-                r.italic,
-                r.fill_color,
-                None,
-                1.25,
-                TextAlign::Left,
-            );
-            decorate_text_run(&mut piece.surface, px_sz, r.underline, r.strikethrough, r.fill_color);
-            pieces.push((piece.surface, px_sz));
-        }
-        if cursor_char < chars.len() {
-            let tail: String = chars[cursor_char..].iter().collect();
-            let r = info.runs.last().unwrap();
-            let px_sz = (r.font_size * pre_scale as f32).clamp(6.0, 512.0);
-            let piece = render_text_block_styled(
-                &tail,
-                &r.font_name,
-                px_sz,
-                if r.bold { 700 } else { 400 },
-                r.italic,
-                r.fill_color,
-                None,
-                1.25,
-                TextAlign::Left,
-            );
-            pieces.push((piece.surface, px_sz));
-        }
-        let max_h = pieces.iter().map(|(s, _)| s.height).max().unwrap_or(1).max(1);
-        let total_w: u32 = pieces.iter().map(|(s, _)| s.width + 2).sum::<u32>().max(1);
-        let mut row_surf = TileSurface::new(total_w, max_h);
-        let mut x_off = 0_i32;
-        for (ps, _) in pieces {
-            let y_off = (max_h as i32 - ps.height as i32).max(0);
-            row_surf.composite_from(&ps, x_off, y_off, BlendMode::Normal, 1.0);
-            x_off += ps.width as i32 + 1;
-        }
-        (row_surf, info.text.lines().count().max(1))
-    };
+    let spans = info.to_span_specs(pre_scale as f32);
+    let out = render_rich_text_block(
+        &spans,
+        max_box_extent,
+        info.line_height_mult.clamp(0.8, 4.0),
+        info.align,
+        info.vertical,
+    );
+    let base_surf = out.surface;
+    let lines = out.line_count.max(1);
 
-    let (base_surf, lines) = local_surface;
-    // In Photoshop `TySh`, `(tx, ty)` for point text is the first-line baseline origin `(0, ascent)`!
     let primary_ascent = f64::from(info.runs.first().map_or(24.0, |r| r.font_size)) * 0.82;
-    let origin_y_local = if info.box_bounds.is_some() {
+    let origin_y_local = if info.box_bounds.is_some() || info.vertical {
         0.0
     } else {
         -primary_ascent
     };
 
-    // Residual affine matrix from `pre_scale`-rasterized coordinates `(u_px, v_px)` -> canvas `(X, Y)`:
-    // `x_local = u_px / pre_scale`, `y_local = origin_y_local + v_px / pre_scale`
     let m00 = xx / pre_scale;
     let m01 = yx / pre_scale;
     let m10 = xy / pre_scale;
@@ -218,38 +230,3 @@ pub fn render_psd_text_layer(info: &PsdTextLayerInfo) -> (TileSurface, i32, i32,
         (base_surf, m_tx.round() as i32, m_ty.round() as i32, lines)
     }
 }
-
-fn decorate_text_run(
-    surf: &mut TileSurface,
-    px_size: f32,
-    underline: bool,
-    strikethrough: bool,
-    color: PremulRgba,
-) {
-    if !underline && !strikethrough {
-        return;
-    }
-    let Some([bx, by, bw, bh]) = surf.content_bbox(0.05) else {
-        return;
-    };
-    let thickness = (px_size * 0.065).round().clamp(1.0, 6.0) as i32;
-    if underline {
-        let uy = (by + bh - thickness).clamp(0, surf.height as i32 - 1);
-        for dy in 0..thickness {
-            let y = (uy + dy).min(surf.height as i32 - 1);
-            for x in bx..(bx + bw).min(surf.width as i32) {
-                surf.blend_pixel(x, y, color, BlendMode::Normal);
-            }
-        }
-    }
-    if strikethrough {
-        let sy = (by + bh / 2).clamp(0, surf.height as i32 - 1);
-        for dy in 0..thickness {
-            let y = (sy + dy).min(surf.height as i32 - 1);
-            for x in bx..(bx + bw).min(surf.width as i32) {
-                surf.blend_pixel(x, y, color, BlendMode::Normal);
-            }
-        }
-    }
-}
-

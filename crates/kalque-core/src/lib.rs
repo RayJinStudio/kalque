@@ -36,12 +36,19 @@ pub mod filters {
     pub use crate::app::core::gimpdrawable_transform::{
         crop_surface, fit_surface, flip_surface, resize_bilinear, rotate_surface,
     };
+    pub use crate::app::core::gimpimage_convert_indexed::{
+        builtin_indexed_palette, quantize_indexed, IndexedDitherMode,
+    };
     pub use crate::app::operations::{
-        apply_color_balance, apply_curves, apply_hsl, apply_levels, apply_levels_full,
+        apply_color_balance, apply_curves, apply_displace, apply_hsl, apply_levels,
+        apply_levels_full, apply_median_blur, apply_offset, apply_posterize,
+        apply_procedural_noise, apply_threshold, render_procedural_noise_surface, DisplaceMode,
+        MedianNeighborhood, OffsetEdgeMode, ProceduralNoiseKind, ThresholdChannel,
     };
 }
 pub mod select {
     pub use crate::app::core::gimpchannel_select::*;
+    pub use crate::app::core::gimplineart::{lineart_bucket_fill, LineArtDetectMode};
 }
 pub mod warp {
     pub use crate::app::core::gimpdrawable_transform::{
@@ -59,6 +66,7 @@ pub mod shapes {
 pub mod text {
     pub use crate::app::text::gimpfont::*;
     pub use crate::app::text::gimpfontfactory::*;
+    pub use crate::app::text::gimptext_path::*;
     pub use crate::app::text::gimptextlayout::*;
 }
 pub mod lint {
@@ -122,19 +130,27 @@ pub mod psd_smart_text {
 
 // Top-level ergonomic re-exports:
 pub use app::core::{
-    audit_scene, bezier_ellipse_subpath, deterministic_pattern_uuid, lookup_psd_pattern,
-    rasterize_vector_mask_window, render_annotated_preview, render_pattern_fill_surface,
-    sample_pattern_at, union_children_bbox, vector_mask_pixel_bbox, BezierKnot, BezierSubpath,
-    CanvasScene, Layer, LayerKind, PatternBitmap, PatternOverlayStyle, PsdPattern,
-    PsdPatternFillSpec, PsdVectorMask, SceneLintReport, TileSurface, VectorPathOp,
+    audit_scene, bezier_ellipse_subpath, builtin_indexed_palette, deterministic_pattern_uuid,
+    lineart_bucket_fill, lookup_psd_pattern, quantize_indexed, rasterize_vector_mask_window,
+    render_annotated_preview, render_pattern_fill_surface, sample_pattern_at, union_children_bbox,
+    vector_mask_pixel_bbox, BezierKnot, BezierSubpath, CanvasScene, DabDynamics, DynamicsSource,
+    FadeRepeat, IndexedDitherMode, Layer, LayerKind, LineArtDetectMode, PaintDynamicsSpec,
+    PatternBitmap, PatternOverlayStyle, PsdPattern, PsdPatternFillSpec, PsdVectorMask,
+    SceneLintReport, TileSurface, VectorPathOp,
 };
 pub use app::operations::{
-    wcag_contrast_ratio, AdjustmentSpec, BlendMode, LevelsChannel, PremulRgba, PsdBlackWhiteSpec,
-    PsdChannelMixerSpec, PsdColorBalanceSpec, PsdCurvesSpec, PsdExposureSpec, PsdHueSatSpec,
-    PsdLevelsSpec, PsdPhotoFilterSpec, Srgb8, DEFAULT_HUE_RAMPS,
+    apply_displace, apply_median_blur, apply_offset, apply_posterize, apply_procedural_noise,
+    apply_threshold, render_procedural_noise_surface, wcag_contrast_ratio, AdjustmentSpec,
+    BlendMode, DisplaceMode, LevelsChannel, MedianNeighborhood, OffsetEdgeMode, PremulRgba,
+    ProceduralNoiseKind, PsdBlackWhiteSpec, PsdChannelMixerSpec, PsdColorBalanceSpec,
+    PsdCurvesSpec, PsdExposureSpec, PsdHueSatSpec, PsdLevelsSpec, PsdPhotoFilterSpec, Srgb8,
+    ThresholdChannel, DEFAULT_HUE_RAMPS,
 };
-pub use app::paint::{BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec};
-pub use app::text::{render_psd_text_layer, PsdTextLayerInfo, PsdTextStyleRun};
+pub use app::paint::{paint_pencil, BrushSpec, PaintTelemetry, SymmetryMode, TextureBrushSpec};
+pub use app::text::{
+    render_psd_text_layer, render_rich_text_block, render_text_along_path, warp_surface_along_path,
+    PsdTextLayerInfo, PsdTextStyleRun, TextOnPathOutput, TextSpanSpec,
+};
 pub use plug_ins::common::{
     encode_jpeg_bytes, encode_png_bytes, encode_scene_by_ext, encode_svg_blueprint,
     encode_webp_bytes, write_export_path, ExportBlob,

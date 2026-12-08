@@ -33,7 +33,7 @@ fn build_ate_stylesheet_data(font_idx: usize, r: &PsdTextStyleRun, line_height_m
         ("Leading".to_string(), TdtaNode::Number(leading_pt)),
         ("HorizontalScale".to_string(), TdtaNode::Number(1.0)),
         ("VerticalScale".to_string(), TdtaNode::Number(1.0)),
-        ("Tracking".to_string(), TdtaNode::Int(0)),
+        ("Tracking".to_string(), TdtaNode::Int(i64::from(r.tracking))),
         ("AutoKerning".to_string(), TdtaNode::Bool(true)),
         ("Kerning".to_string(), TdtaNode::Int(0)),
         ("BaselineShift".to_string(), TdtaNode::Number(0.0)),
@@ -246,6 +246,7 @@ pub fn encode_tysh_block_with_bounds(
             underline: false,
             strikethrough: false,
             fill_color: Srgb8([255, 255, 255, 255]).to_premul_linear(),
+            tracking: 0,
         }]
     } else {
         info.runs.clone()
@@ -375,13 +376,15 @@ pub fn encode_tysh_block_with_bounds(
         )
     };
 
+    let writing_dir: i64 = if info.vertical { 2 } else { 0 };
+    let procession: i64 = if info.vertical { 1 } else { 0 };
     let mut shape_dict_entries = vec![
         ("ShapeType".to_string(), TdtaNode::Int(shape_type)),
-        ("Procession".to_string(), TdtaNode::Int(0)),
+        ("Procession".to_string(), TdtaNode::Int(procession)),
         (
             "Lines".to_string(),
             TdtaNode::Dict(vec![
-                ("WritingDirection".to_string(), TdtaNode::Int(0)),
+                ("WritingDirection".to_string(), TdtaNode::Int(writing_dir)),
                 ("Children".to_string(), TdtaNode::Array(Vec::new())),
             ]),
         ),
@@ -423,7 +426,7 @@ pub fn encode_tysh_block_with_bounds(
         (
             "Shapes".to_string(),
             TdtaNode::Dict(vec![
-                ("WritingDirection".to_string(), TdtaNode::Int(0)),
+                ("WritingDirection".to_string(), TdtaNode::Int(writing_dir)),
                 (
                     "Children".to_string(),
                     TdtaNode::Array(vec![TdtaNode::Dict(shape_dict_entries)]),
@@ -529,11 +532,12 @@ pub fn encode_tysh_block_with_bounds(
             value: "None".to_string(),
         },
     );
+    let ornt_val = if info.vertical { "Vrtc" } else { "Hrzn" };
     text_desc.push(
         "Ornt",
         DescValue::Enum {
             type_id: "Ornt".to_string(),
-            value: "Hrzn".to_string(),
+            value: ornt_val.to_string(),
         },
     );
     text_desc.push(
