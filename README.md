@@ -14,6 +14,7 @@
     <a href="#installation--usage">Quick Start &amp; MCP</a> &nbsp;•&nbsp;
     <a href="SKILL.md">Agent Skill</a>
   </p>
+  
 
   <p>
     <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
@@ -21,15 +22,14 @@
 
   <p>
     <img src="https://img.shields.io/badge/Language-Rust-dea584?logo=rust" alt="Rust" />
-    <img src="https://img.shields.io/badge/Footprint-~2%20MB%20Headless-f59e0b" alt="~2 MB Headless" />
     <img src="https://img.shields.io/badge/Runtime-Native%20%7C%20WebAssembly-654ff0?logo=webassembly" alt="WASM" />
     <img src="https://img.shields.io/badge/Protocol-MCP%20%26%20Agent%20Skill-0ea5e9" alt="MCP" />
-    <img src="https://img.shields.io/badge/Formats-PSD%20%7C%2064--bit%20PSB%20%7C%20PNG%20%7C%20WebP%20%7C%20JPG%20%7C%20SVG%20%7C%20GBR-10b981" alt="Formats" />
     <img src="https://img.shields.io/badge/License-GPL--3.0-blue" alt="GPL-3.0 License" />
   </p>
-</div>
 
----
+  [![M8ven Score](https://m8ven.ai/badge/mcp/rayjinstudio-kalque-spe62e?v=db2c3d9ccb1974bd241c18372b7a5dfe)](https://m8ven.ai/mcp/rayjinstudio-kalque-spe62e?s=readme)
+
+</div>
 
 ## Etymology: Why "Kalque"?
 
