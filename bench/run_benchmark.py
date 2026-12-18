@@ -4,14 +4,16 @@ Automated Head-to-Head Benchmark Suite (`bench/run_benchmark.py`):
 Evaluates Kalque (`Kalque-Pipe`) vs. Idiomatic Python `Pillow` (`PIL`)
 across 6 canonical 2D compositing, retouching, matting & perspective tasks.
 """
+import inspect
 import json
 import math
-import os
 import re
 import subprocess
 import tempfile
+import textwrap
 import time
 from pathlib import Path
+from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -27,8 +29,149 @@ def approx_tokens(code: str) -> int:
     return len(toks)
 
 
+def function_body_source(fn: Callable[..., None]) -> str:
+    lines = inspect.getsource(fn).splitlines()
+    return textwrap.dedent("\n".join(lines[1:])).strip()
+
+
 # ============================================================================
-# 6 Canonical Benchmark Tasks (Pillow Python Script vs. Kalque-Pipe Script)
+# 6 Canonical Pillow Baseline Functions (Direct Calls — No Dynamic `exec`)
+# ============================================================================
+
+
+def pillow_01_hero_banner(OUT_PNG: str, GREEN_IMG: str) -> None:
+    img = Image.new("RGBA", (1200, 630), (9, 13, 22, 255))
+    glow = Image.new("RGBA", (1200, 630), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for p in [(640, 540), (760, 430), (880, 320), (1000, 230), (1120, 140)]:
+        gd.ellipse((p[0]-140, p[1]-140, p[0]+140, p[1]+140), fill=(29, 78, 216, 95))
+    glow = glow.filter(ImageFilter.GaussianBlur(36))
+    img = Image.alpha_composite(img, glow)
+    sh = Image.new("RGBA", (420, 420), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh)
+    sd.ellipse((45, 61, 375, 391), fill=(0, 0, 0, 160))
+    sh = sh.filter(ImageFilter.GaussianBlur(24))
+    sd2 = ImageDraw.Draw(sh)
+    sd2.ellipse((45, 45, 375, 375), fill=(30, 41, 59, 255), outline=(51, 65, 85, 255), width=5)
+    img.alpha_composite(sh, (730, 105))
+    d = ImageDraw.Draw(img)
+    f_tag = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
+    f_h1 = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 52)
+    f_sub = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 21)
+    d.rounded_rectangle((48, 72, 198, 106), radius=17, fill=(56, 189, 248, 38), outline=(56, 189, 248, 255), width=2)
+    d.text((66, 80), "PRO SERIES", font=f_tag, fill=(56, 189, 248, 255))
+    d.multiline_text((48, 130), "无头图层合成，\n像素级可控。", font=f_h1, fill=(248, 250, 252, 255), spacing=14)
+    d.text((48, 282), "纯 Rust 线性色彩与泊松无缝修复内核", font=f_sub, fill=(203, 213, 225, 255))
+    img.save(OUT_PNG)
+
+
+def pillow_02_card_grid_clipping(OUT_PNG: str, GREEN_IMG: str) -> None:
+    img = Image.new("RGBA", (1200, 520), (8, 12, 23, 255))
+    titles = ["Alpha Engine", "Clip Masking", "RLE PSD Export"]
+    colors = [(56, 189, 248), (167, 139, 250), (52, 211, 153)]
+    f_t = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 24)
+    for i in range(3):
+        card = Image.new("RGBA", (346, 360), (0, 0, 0, 0))
+        mask = Image.new("L", (346, 360), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 345, 359), radius=24, fill=255)
+        body = Image.new("RGBA", (346, 360), (17, 24, 39, 255))
+        bd = ImageDraw.Draw(body)
+        c = colors[i]
+        for y in range(170):
+            t = y / 170.0
+            r = int(c[0]*(1-t) + 15*t)
+            g = int(c[1]*(1-t) + 23*t)
+            b = int(c[2]*(1-t) + 42*t)
+            bd.line([(0, y), (346, y)], fill=(r, g, b, 255))
+        bd.text((24, 210), f"0{i+1} · {titles[i]}", font=f_t, fill=(248, 250, 252, 255))
+        card.paste(body, (0, 0), mask)
+        ImageDraw.Draw(card).rounded_rectangle((0, 0, 345, 359), radius=24, outline=(30, 41, 59, 255), width=2)
+        img.alpha_composite(card, (48 + i * 379, 80))
+    img.save(OUT_PNG)
+
+
+def pillow_03_perspective_mockup(OUT_PNG: str, GREEN_IMG: str) -> None:
+    img = Image.new("RGBA", (1000, 600), (7, 11, 20, 255))
+    ui = Image.new("RGBA", (420, 280), (0, 0, 0, 0))
+    ud = ImageDraw.Draw(ui)
+    ud.rounded_rectangle((0, 0, 419, 279), radius=18, fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=3)
+    f1 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
+    f2 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 18)
+    ud.text((32, 42), "3D Homography OK", font=f1, fill=(56, 189, 248, 255))
+    ud.text((32, 92), "Subpixel Bilinear Quad", font=f2, fill=(203, 213, 225, 255))
+    # Pillow requires manually solving 8x8 linear equations to pass PERSPECTIVE coeffs!
+    import numpy as np
+    dst = np.array([[460, 95], [910, 155], [875, 475], [430, 415]], dtype=float)
+    src = np.array([[0, 0], [420, 0], [420, 280], [0, 280]], dtype=float)
+    A, B = [], []
+    for (x, y), (u, v) in zip(dst, src):
+        A.append([x, y, 1, 0, 0, 0, -u*x, -u*y])
+        A.append([0, 0, 0, x, y, 1, -v*x, -v*y])
+        B.extend([u, v])
+    coeffs = np.linalg.solve(np.array(A), np.array(B))
+    warped = ui.transform((1000, 600), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BICUBIC)
+    img = Image.alpha_composite(img, warped)
+    fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 44)
+    ImageDraw.Draw(img).text((40, 270), "四点透视样机", font=fh, fill=(248, 250, 252, 255))
+    img.save(OUT_PNG)
+
+
+def pillow_04_chroma_key_composite(OUT_PNG: str, GREEN_IMG: str) -> None:
+    import numpy as np
+    bg = Image.new("RGBA", (800, 500), (15, 23, 42, 255))
+    fg = Image.open(GREEN_IMG).convert("RGBA")
+    arr = np.array(fg, dtype=np.float32) / 255.0
+    r, g, b, a = arr[..., 0], arr[..., 1], arr[..., 2], arr[..., 3]
+    dist = np.sqrt((r - 0.0)**2 + (g - 0.90)**2 + (b - 0.10)**2)
+    alpha = np.clip((dist - 0.28) / 0.12, 0.0, 1.0)
+    limit = np.maximum(r, b)
+    g = np.where(g > limit, g - (g - limit) * 0.85, g)
+    out = np.stack([r, g, b, a * alpha], axis=-1)
+    cut = Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), "RGBA")
+    bg.alpha_composite(cut, (460, 110))
+    fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 40)
+    ImageDraw.Draw(bg).text((36, 225), "零绿边色度键抠像", font=fh, fill=(248, 250, 252, 255))
+    bg.save(OUT_PNG)
+
+
+def pillow_05_mandala_badge(OUT_PNG: str, GREEN_IMG: str) -> None:
+    img = Image.new("RGBA", (720, 720), (9, 13, 22, 255))
+    d = ImageDraw.Draw(img, "RGBA")
+    cx, cy = 360, 360
+    pts = [(360, 360), (405, 280), (440, 220), (405, 155), (360, 95)]
+    for k in range(8):
+        ang = k * (2 * math.pi / 8)
+        ca, sa = math.cos(ang), math.sin(ang)
+        rpts = []
+        for px, py in pts:
+            dx, dy = px - cx, py - cy
+            rpts.append((cx + dx*ca - dy*sa, cy + dx*sa + dy*ca))
+        d.line(rpts, fill=(56, 189, 248, 200), width=12, joint="curve")
+    f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 18)
+    d.rounded_rectangle((255, 636, 465, 676), radius=20, fill=(56, 189, 248, 35), outline=(56, 189, 248, 255), width=2)
+    d.text((273, 646), "SYMMETRY ENGINE", font=f, fill=(56, 189, 248, 255))
+    img.save(OUT_PNG)
+
+
+def pillow_06_svg_texture_brush_psd(OUT_PNG: str, GREEN_IMG: str) -> None:
+    # Note: Pillow cannot natively rasterize SVG without external C cairosvg! Simulate polygon fallback:
+    img = Image.new("RGBA", (960, 540), (11, 16, 32, 255))
+    tip = Image.new("RGBA", (48, 48), (0, 0, 0, 0))
+    ImageDraw.Draw(tip).polygon([(24,3),(30,17),(45,18),(33,28),(37,44),(24,36),(11,44),(15,28),(3,18),(18,17)], fill=(251,191,36,255))
+    for i in range(18):
+        u = i / 17.0
+        x = int((1-u)**2 * 120 + 2*(1-u)*u * 460 + u**2 * 840)
+        y = int((1-u)**2 * 420 + 2*(1-u)*u * 160 + u**2 * 360)
+        img.alpha_composite(tip, (x - 24, y - 24))
+    logo = tip.resize((92, 92), Image.Resampling.LANCZOS)
+    img.alpha_composite(logo, (40, 40))
+    fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 38)
+    ImageDraw.Draw(img).text((152, 62), "SVG 矢量导入与纹理笔刷", font=fh, fill=(248, 250, 252, 255))
+    img.save(OUT_PNG)
+
+
+# ============================================================================
+# 6 Canonical Benchmark Tasks (Pillow Baseline Function vs. Kalque-Pipe Script)
 # ============================================================================
 
 TASKS = [
@@ -47,29 +190,7 @@ disc = ellipse(165, 165, fill="#1e293b") | stroke_out(5, color="#334155")
 tag = badge_pill("PRO SERIES", size=16) | place(at=anchor("top_left_safe"), dy=24)
 t = text("无头图层合成，\\n像素级可控。", size=52, weight=700, max_w=560) | below(tag, gap=24)
 s = text("纯 Rust 线性色彩与泊松无缝修复内核", size=21, color="#cbd5e1") | below(t, gap=18)''',
-        "pillow": '''img = Image.new("RGBA", (1200, 630), (9, 13, 22, 255))
-glow = Image.new("RGBA", (1200, 630), (0, 0, 0, 0))
-gd = ImageDraw.Draw(glow)
-for p in [(640, 540), (760, 430), (880, 320), (1000, 230), (1120, 140)]:
-    gd.ellipse((p[0]-140, p[1]-140, p[0]+140, p[1]+140), fill=(29, 78, 216, 95))
-glow = glow.filter(ImageFilter.GaussianBlur(36))
-img = Image.alpha_composite(img, glow)
-sh = Image.new("RGBA", (420, 420), (0, 0, 0, 0))
-sd = ImageDraw.Draw(sh)
-sd.ellipse((45, 61, 375, 391), fill=(0, 0, 0, 160))
-sh = sh.filter(ImageFilter.GaussianBlur(24))
-sd2 = ImageDraw.Draw(sh)
-sd2.ellipse((45, 45, 375, 375), fill=(30, 41, 59, 255), outline=(51, 65, 85, 255), width=5)
-img.alpha_composite(sh, (730, 105))
-d = ImageDraw.Draw(img)
-f_tag = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 16)
-f_h1 = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 52)
-f_sub = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 21)
-d.rounded_rectangle((48, 72, 198, 106), radius=17, fill=(56, 189, 248, 38), outline=(56, 189, 248, 255), width=2)
-d.text((66, 80), "PRO SERIES", font=f_tag, fill=(56, 189, 248, 255))
-d.multiline_text((48, 130), "无头图层合成，\\n像素级可控。", font=f_h1, fill=(248, 250, 252, 255), spacing=14)
-d.text((48, 282), "纯 Rust 线性色彩与泊松无缝修复内核", font=f_sub, fill=(203, 213, 225, 255))
-img.save(OUT_PNG)''',
+        "pillow_fn": pillow_01_hero_banner,
     },
     {
         "id": "02_card_grid_clipping",
@@ -85,28 +206,7 @@ def card(i, label, col) = (
   ], isolated=true) | place(48 + i * 379, 80) | shadow(blur=20, dy=10)
 )
 cards = [card(i, titles[i], colors[i]) for i in range(3)]''',
-        "pillow": '''img = Image.new("RGBA", (1200, 520), (8, 12, 23, 255))
-titles = ["Alpha Engine", "Clip Masking", "RLE PSD Export"]
-colors = [(56, 189, 248), (167, 139, 250), (52, 211, 153)]
-f_t = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 24)
-for i in range(3):
-    card = Image.new("RGBA", (346, 360), (0, 0, 0, 0))
-    mask = Image.new("L", (346, 360), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, 345, 359), radius=24, fill=255)
-    body = Image.new("RGBA", (346, 360), (17, 24, 39, 255))
-    bd = ImageDraw.Draw(body)
-    c = colors[i]
-    for y in range(170):
-        t = y / 170.0
-        r = int(c[0]*(1-t) + 15*t)
-        g = int(c[1]*(1-t) + 23*t)
-        b = int(c[2]*(1-t) + 42*t)
-        bd.line([(0, y), (346, y)], fill=(r, g, b, 255))
-    bd.text((24, 210), f"0{i+1} · {titles[i]}", font=f_t, fill=(248, 250, 252, 255))
-    card.paste(body, (0, 0), mask)
-    ImageDraw.Draw(card).rounded_rectangle((0, 0, 345, 359), radius=24, outline=(30, 41, 59, 255), width=2)
-    img.alpha_composite(card, (48 + i * 379, 80))
-img.save(OUT_PNG)''',
+        "pillow_fn": pillow_02_card_grid_clipping,
     },
     {
         "id": "03_perspective_mockup",
@@ -120,29 +220,7 @@ screen = group([
   | perspective([(460, 95), (910, 155), (875, 475), (430, 415)])
   | shadow(blur=28, dy=18)
 h = text("四点透视样机", size=44, weight=700) | place(at=anchor("left_safe"))''',
-        "pillow": '''img = Image.new("RGBA", (1000, 600), (7, 11, 20, 255))
-ui = Image.new("RGBA", (420, 280), (0, 0, 0, 0))
-ud = ImageDraw.Draw(ui)
-ud.rounded_rectangle((0, 0, 419, 279), radius=18, fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=3)
-f1 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 28)
-f2 = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 18)
-ud.text((32, 42), "3D Homography OK", font=f1, fill=(56, 189, 248, 255))
-ud.text((32, 92), "Subpixel Bilinear Quad", font=f2, fill=(203, 213, 225, 255))
-# Pillow requires manually solving 8x8 linear equations to pass PERSPECTIVE coeffs!
-import numpy as np
-dst = np.array([[460, 95], [910, 155], [875, 475], [430, 415]], dtype=float)
-src = np.array([[0, 0], [420, 0], [420, 280], [0, 280]], dtype=float)
-A, B = [], []
-for (x, y), (u, v) in zip(dst, src):
-    A.append([x, y, 1, 0, 0, 0, -u*x, -u*y])
-    A.append([0, 0, 0, x, y, 1, -v*x, -v*y])
-    B.extend([u, v])
-coeffs = np.linalg.solve(np.array(A), np.array(B))
-warped = ui.transform((1000, 600), Image.Transform.PERSPECTIVE, coeffs, Image.Resampling.BICUBIC)
-img = Image.alpha_composite(img, warped)
-fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 44)
-ImageDraw.Draw(img).text((40, 270), "四点透视样机", font=fh, fill=(248, 250, 252, 255))
-img.save(OUT_PNG)''',
+        "pillow_fn": pillow_03_perspective_mockup,
     },
     {
         "id": "04_chroma_key_composite",
@@ -154,21 +232,7 @@ fg = open(GREEN_IMG)
   | place(at=anchor("right_safe"), dx=-40)
   | shadow(blur=24, dy=14)
 label = text("零绿边色度键抠像", size=40, weight=700) | place(at=anchor("left_safe"))''',
-        "pillow": '''import numpy as np
-bg = Image.new("RGBA", (800, 500), (15, 23, 42, 255))
-fg = Image.open(GREEN_IMG).convert("RGBA")
-arr = np.array(fg, dtype=np.float32) / 255.0
-r, g, b, a = arr[..., 0], arr[..., 1], arr[..., 2], arr[..., 3]
-dist = np.sqrt((r - 0.0)**2 + (g - 0.90)**2 + (b - 0.10)**2)
-alpha = np.clip((dist - 0.28) / 0.12, 0.0, 1.0)
-limit = np.maximum(r, b)
-g = np.where(g > limit, g - (g - limit) * 0.85, g)
-out = np.stack([r, g, b, a * alpha], axis=-1)
-cut = Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), "RGBA")
-bg.alpha_composite(cut, (460, 110))
-fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 40)
-ImageDraw.Draw(bg).text((36, 225), "零绿边色度键抠像", font=fh, fill=(248, 250, 252, 255))
-bg.save(OUT_PNG)''',
+        "pillow_fn": pillow_04_chroma_key_composite,
     },
     {
         "id": "05_mandala_badge",
@@ -176,24 +240,9 @@ bg.save(OUT_PNG)''',
         "kalque": '''canvas(720, 720, bg="#090d16", safe=40)
 art = layer(720, 720)
   | stroke(spline([(360,360),(440,220),(360,95)]), brush=brush(r=7,hard=0.45), color="#38bdf8cc", taper=(0.15,0.25), sym="mandala:8")
-  | glow_ring = ellipse(220, 220, fill="#38bdf818") | place(at=anchor("center"))
+glow_ring = ellipse(180, 180, fill="#38bdf818") | place(at=anchor("center"))
 cap = badge_pill("SYMMETRY ENGINE", size=18) | place(at=anchor("bottom_center_safe"))''',
-        "pillow": '''img = Image.new("RGBA", (720, 720), (9, 13, 22, 255))
-d = ImageDraw.Draw(img, "RGBA")
-cx, cy = 360, 360
-pts = [(360, 360), (405, 280), (440, 220), (405, 155), (360, 95)]
-for k in range(8):
-    ang = k * (2 * math.pi / 8)
-    ca, sa = math.cos(ang), math.sin(ang)
-    rpts = []
-    for px, py in pts:
-        dx, dy = px - cx, py - cy
-        rpts.append((cx + dx*ca - dy*sa, cy + dx*sa + dy*ca))
-    d.line(rpts, fill=(56, 189, 248, 200), width=12, joint="curve")
-f = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 18)
-d.rounded_rectangle((255, 636, 465, 676), radius=20, fill=(56, 189, 248, 35), outline=(56, 189, 248, 255), width=2)
-d.text((273, 646), "SYMMETRY ENGINE", font=f, fill=(56, 189, 248, 255))
-img.save(OUT_PNG)''',
+        "pillow_fn": pillow_05_mandala_badge,
     },
     {
         "id": "06_svg_texture_brush_psd",
@@ -204,29 +253,9 @@ trail = layer(960, 540)
   | stroke(spline([(120, 420), (460, 160), (840, 360)]), brush=_tip, color="#fbbf24", taper=(0.2, 0.2))
 logo = open(SVG_STAR, w=92) | place(at=anchor("top_left_safe"))
 t = text("SVG 矢量导入与纹理笔刷", size=38, weight=700) | beside(logo, gap=20, align="center")''',
-        "pillow": '''# Note: Pillow cannot natively rasterize SVG without external C cairosvg! Simulate polygon fallback:
-img = Image.new("RGBA", (960, 540), (11, 16, 32, 255))
-tip = Image.new("RGBA", (48, 48), (0, 0, 0, 0))
-ImageDraw.Draw(tip).polygon([(24,3),(30,17),(45,18),(33,28),(37,44),(24,36),(11,44),(15,28),(3,18),(18,17)], fill=(251,191,36,255))
-for i in range(18):
-    u = i / 17.0
-    x = int((1-u)**2 * 120 + 2*(1-u)*u * 460 + u**2 * 840)
-    y = int((1-u)**2 * 420 + 2*(1-u)*u * 160 + u**2 * 360)
-    img.alpha_composite(tip, (x - 24, y - 24))
-logo = tip.resize((92, 92), Image.Resampling.LANCZOS)
-img.alpha_composite(logo, (40, 40))
-fh = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 38)
-ImageDraw.Draw(img).text((152, 62), "SVG 矢量导入与纹理笔刷", font=fh, fill=(248, 250, 252, 255))
-img.save(OUT_PNG)''',
+        "pillow_fn": pillow_06_svg_texture_brush_psd,
     },
 ]
-
-# Fix task 05 minor typo (`| glow_ring =` -> separate statement `glow_ring = ...`)
-TASKS[4]["kalque"] = '''canvas(720, 720, bg="#090d16", safe=40)
-art = layer(720, 720)
-  | stroke(spline([(360,360),(440,220),(360,95)]), brush=brush(r=7,hard=0.45), color="#38bdf8cc", taper=(0.15,0.25), sym="mandala:8")
-glow_ring = ellipse(180, 180, fill="#38bdf818") | place(at=anchor("center"))
-cap = badge_pill("SYMMETRY ENGINE", size=18) | place(at=anchor("bottom_center_safe"))'''
 
 
 def main():
@@ -253,26 +282,18 @@ def main():
                 .replace("GREEN_IMG", f'"{green_img}"')
                 .replace("SVG_STAR", f'"{svg_star}"')
             )
-            p_code = task["pillow"]
+            pillow_fn = task["pillow_fn"]
+            p_code = function_body_source(pillow_fn)
 
             s_toks = approx_tokens(task["kalque"])
             p_toks = approx_tokens(p_code)
             total_kalque_toks += s_toks
             total_pil_toks += p_toks
 
-            # 1. Run Pillow baseline
+            # 1. Run Pillow baseline directly (no runtime exec)
             pil_png = tmp_dir / f"{tid}_pil.png"
             t0 = time.perf_counter()
-            ns = {
-                "Image": Image,
-                "ImageDraw": ImageDraw,
-                "ImageFilter": ImageFilter,
-                "ImageFont": ImageFont,
-                "math": math,
-                "OUT_PNG": str(pil_png),
-                "GREEN_IMG": green_img,
-            }
-            exec(p_code, ns)
+            pillow_fn(str(pil_png), green_img)
             pil_ms = (time.perf_counter() - t0) * 1000.0
 
             # 2. Run Kalque native binary (PNG + RLE PSD + JSON lint)

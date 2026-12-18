@@ -154,6 +154,18 @@ const initResp = await sendRpc({ jsonrpc: "2.0", id: 1, method: "initialize", pa
 assert.equal(initResp.result.serverInfo.version, pkg.version);
 
 const listResp = await sendRpc({ jsonrpc: "2.0", id: 10, method: "tools/list", params: {} });
+const expectedAnnotations = {
+  eval: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  inspect: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  tx: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  export: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+};
+assert.equal(listResp.result.tools.length, 4);
+for (const [toolName, expectedHints] of Object.entries(expectedAnnotations)) {
+  const toolDef = listResp.result.tools.find((t) => t.name === toolName);
+  assert.ok(toolDef, `Missing MCP tool '${toolName}'`);
+  assert.deepEqual(toolDef.annotations, expectedHints, `Unexpected annotations for '${toolName}'`);
+}
 const inspectTool = listResp.result.tools.find((t) => t.name === "inspect");
 assert.deepEqual(
   inspectTool.inputSchema.properties.topic.enum,

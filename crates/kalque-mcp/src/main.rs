@@ -46,6 +46,12 @@ fn tools_schema() -> Value {
                     "out": { "type": "array", "items": { "type": "string" }, "description": "Export paths (.png/.jpg returns inline, .psd, .psb, .svg)." }
                 },
                 "required": ["code"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
             }
         },
         {
@@ -64,6 +70,12 @@ fn tools_schema() -> Value {
                     "layer": { "type": "string" },
                     "lint": { "type": "boolean" }
                 }
+            },
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
             }
         },
         {
@@ -76,6 +88,12 @@ fn tools_schema() -> Value {
                     "tag": { "type": "string" }
                 },
                 "required": ["action"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": false
             }
         },
         {
@@ -89,6 +107,12 @@ fn tools_schema() -> Value {
                     "annotate": { "type": "boolean" }
                 },
                 "required": ["paths"]
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
             }
         }
     ])
@@ -310,5 +334,45 @@ fn main() {
         });
         let _ = writeln!(stdout, "{full_resp}");
         let _ = stdout.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_tools_declare_explicit_boolean_annotations() {
+        let schema = tools_schema();
+        let Some(tools) = schema.as_array() else {
+            panic!("tools_schema() must return a JSON array");
+        };
+        assert_eq!(tools.len(), 4);
+
+        let expected = [
+            ("eval", (false, true, false, false)),
+            ("inspect", (true, false, true, false)),
+            ("tx", (false, true, false, false)),
+            ("export", (false, true, true, false)),
+        ];
+
+        for (name, (ro, destr, idem, open_world)) in expected {
+            let Some(tool) = tools
+                .iter()
+                .find(|t| t.get("name").and_then(Value::as_str) == Some(name))
+            else {
+                panic!("missing tool '{name}'");
+            };
+            assert_eq!(
+                tool.get("annotations"),
+                Some(&json!({
+                    "readOnlyHint": ro,
+                    "destructiveHint": destr,
+                    "idempotentHint": idem,
+                    "openWorldHint": open_world
+                })),
+                "unexpected annotations on tool '{name}'"
+            );
+        }
     }
 }
