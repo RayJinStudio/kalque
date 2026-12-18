@@ -36,6 +36,12 @@ function toolsSchema() {
         },
         required: ["code"],
       },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
     },
     {
       name: "inspect",
@@ -57,6 +63,12 @@ function toolsSchema() {
           lint: { type: "boolean" },
         },
       },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
     },
     {
       name: "tx",
@@ -68,6 +80,12 @@ function toolsSchema() {
           tag: { type: "string" },
         },
         required: ["action"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
       },
     },
     {
@@ -81,6 +99,12 @@ function toolsSchema() {
           annotate: { type: "boolean" },
         },
         required: ["paths"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
       },
     },
   ];

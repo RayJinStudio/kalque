@@ -1,6 +1,6 @@
 {
   "name": "kalque",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Pure-Rust headless 2D layer compositor, brush/smudge/heal, chroma-key & perspective engine built for AI agents — CLI, WASM SDK, and MCP server.",
   "license": "GPL-3.0-or-later",
   "author": "RayJin <ray-jin@outlook.com>",
